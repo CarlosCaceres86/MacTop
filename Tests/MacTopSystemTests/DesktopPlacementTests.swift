@@ -41,6 +41,59 @@ final class DesktopPlacementTests: XCTestCase {
   }
 
   @MainActor
+  func testRetriesSourceThumbnailPreparationOnce() async {
+    let before = state(builtIn: [1, 2], external: [3])
+    let after = state(builtIn: [1], external: [2, 3])
+    for recovers in [true, false] {
+      var observed = before
+      var preparations = 0
+      var opens = 0
+      var closes = 0
+      do {
+        let result = try await DesktopPlacementExecution.execute(
+          step: step, expected: before, snapshot: { observed },
+          open: { opens += 1; return true }, close: { closes += 1 },
+          activate: { _, _, _ in XCTFail("The active desktop should stay in place") },
+          drag: { _, _ in
+            preparations += 1
+            if preparations == 1 || !recovers { throw SystemFailure.sourceThumbnailUnstable }
+            observed = after
+          }, pause: {}, attempts: 1)
+        XCTAssertTrue(recovers)
+        XCTAssertEqual(result, after)
+      } catch SystemFailure.sourceThumbnailUnstable {
+        XCTAssertFalse(recovers, "A transient failure should recover without a manual retry")
+      } catch {
+        XCTFail("Unexpected error: \(error)")
+      }
+      XCTAssertEqual(preparations, 2)
+      XCTAssertEqual(opens, 1)
+      XCTAssertEqual(closes, 1)
+    }
+  }
+
+  @MainActor
+  func testChangedActiveDesktopPreventsThumbnailRetry() async {
+    let before = state(builtIn: [1, 2], external: [3])
+    var observed = before
+    var preparations = 0
+    do {
+      _ = try await DesktopPlacementExecution.execute(
+        step: step, expected: before, snapshot: { observed }, open: { true }, close: {},
+        activate: { _, _, _ in XCTFail("A user desktop change should be respected") },
+        drag: { _, _ in
+          preparations += 1
+          observed = self.state(builtIn: [1, 2], external: [3], current: 2)
+          throw SystemFailure.sourceThumbnailUnstable
+        }, pause: {}, attempts: 1)
+      XCTFail("The active desktop changed before the retry")
+    } catch SystemFailure.changed {} catch {
+      XCTFail("Expected a changed desktop error, got \(error)")
+    }
+    XCTAssertEqual(preparations, 1)
+  }
+
+  @MainActor
   func testUnrelatedDeltaStopsBeforeCorrection() async {
     let before = state(builtIn: [1, 2], external: [3])
     var observed = before

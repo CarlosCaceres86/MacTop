@@ -36,7 +36,26 @@ enum DesktopPlacementExecution {
         }
         try Task.checkCancellation()
         var dragFailure: Error?
-        do { try await drag(request, current) } catch { dragFailure = error }
+        for attempt in 0..<2 {
+          do {
+            try await drag(request, current)
+            break
+          } catch SystemFailure.sourceThumbnailUnstable where attempt == 0 {
+            // This failure occurs before mouse-down, so a fresh preparation is safe.
+            try Task.checkCancellation()
+            let refreshed = try await snapshot()
+            try Task.checkCancellation()
+            try requireUnchanged(current, current: refreshed, step: request)
+            let active = try sourceDisplay(request, in: current).currentSpaceID
+            guard try sourceDisplay(request, in: refreshed).currentSpaceID == active else {
+              throw SystemFailure.changed(String(localized: "The active desktop changed before the thumbnail was grabbed."))
+            }
+            current = refreshed
+          } catch {
+            dragFailure = error
+            break
+          }
+        }
         let arrival = try await observe(
           request, before: reference, snapshot: snapshot, pause: pause, attempts: attempts,
           allowDifferentIndex: operation == 0 && request.sourceDisplayID != request.targetDisplayID,

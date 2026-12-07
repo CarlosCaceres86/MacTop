@@ -5,10 +5,13 @@ enum SystemFailure: LocalizedError {
   case unavailable(String)
   case changed(String)
   case partial(String)
+  case sourceThumbnailUnstable
 
   var errorDescription: String? {
     switch self {
     case .unavailable(let reason), .changed(let reason), .partial(let reason): return reason
+    case .sourceThumbnailUnstable:
+      return String(localized: "The source thumbnail did not expand and stabilize. The desktop was not grabbed.")
     }
   }
 }

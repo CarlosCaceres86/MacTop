@@ -306,6 +306,53 @@ final class LayoutCoordinatorTests: XCTestCase {
         XCTAssertEqual(rig.finishCount, 1)
         XCTAssertTrue(rig.moves.isEmpty)
         XCTAssertEqual(rig.fullReadCount, 2)
+        XCTAssertEqual(rig.displayReadCount, 12)
+        XCTAssertEqual(rig.pauseDurations, [.milliseconds(500), .milliseconds(500)] + Array(repeating: .milliseconds(100), count: 6))
+        XCTAssertTrue(coordinator.status.hasPrefix("Restored"))
+    }
+
+    func testPostMoveDisagreementReturnsToSlowCadence() async throws {
+        for recovers in [true, false] {
+            let rig = Rig()
+            let before = Rig.originalDesktops(migrated: true)
+            rig.current = before
+            rig.saved = [try LayoutProfile.capture(snapshot: Rig.originalDesktops())]
+            rig.onPlace = {
+                guard rig.placements.count == 1 else { return }
+                rig.readings = [rig.current, before]
+                if !recovers { rig.readings += [before, before] }
+            }
+            let coordinator = rig.coordinator(automatic: true)
+            coordinator.receive(.screensChanged)
+            await coordinator.waitUntilIdle()
+
+            XCTAssertEqual(Array(rig.pauseDurations.prefix(5)), [500, 500, 100, 500, 500].map { .milliseconds($0) })
+            XCTAssertEqual(rig.placements.count, recovers ? 3 : 1)
+            if recovers {
+                XCTAssertEqual(Array(rig.pauseDurations.prefix(6)), [500, 500, 100, 500, 500, 500].map { .milliseconds($0) })
+                XCTAssertTrue(coordinator.status.hasPrefix("Restored"))
+            } else {
+                XCTAssertEqual(rig.fullReadCount, 0)
+                XCTAssertTrue(coordinator.status.contains("The display setup changed after desktop recovery"))
+            }
+        }
+    }
+
+    func testPostMoveFastReadsPreserveTheSlowRecoveryBudget() async throws {
+        let rig = Rig()
+        rig.current = Rig.originalDesktops(migrated: true)
+        rig.saved = [try LayoutProfile.capture(snapshot: Rig.originalDesktops())]
+        rig.onPlace = {
+            guard rig.placements.count == 1 else { return }
+            let incomplete = DesktopSnapshot(displays: [], windows: [], isComplete: false)
+            rig.readings = [rig.current, rig.current] + Array(repeating: incomplete, count: 27)
+        }
+        let coordinator = rig.coordinator()
+        coordinator.restoreNow()
+        await coordinator.waitUntilIdle()
+
+        XCTAssertEqual(rig.placements.count, 3)
+        XCTAssertEqual(rig.pauseDurations.filter { $0 == .milliseconds(500) }.count, 31)
         XCTAssertTrue(coordinator.status.hasPrefix("Restored"))
     }
 
@@ -1740,7 +1787,8 @@ private final class Rig {
     var finishFails = false
     var onFinishAsync: (() async -> Void)?
     var canConfirmPhysicalDisplays = true
-    var pauseCount = 0
+    var pauseDurations: [Duration] = []
+    var pauseCount: Int { pauseDurations.count }
 
     func coordinator(automatic: Bool = false) -> LayoutCoordinator {
         LayoutCoordinator(dependencies: .init(snapshot: {
@@ -1837,8 +1885,8 @@ private final class Rig {
             self.registries.removeAll { $0.role == registry.role && $0.matches(profile: profile) }
             self.registries.append(registry)
             self.registrySaveCount += 1
-        }, pause: { _ in
-            self.pauseCount += 1
+        }, pause: { duration in
+            self.pauseDurations.append(duration)
             try Task.checkCancellation()
             await Task.yield()
         }, physicalDisplaysMatch: { reference in

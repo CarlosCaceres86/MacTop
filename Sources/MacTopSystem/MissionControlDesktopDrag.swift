@@ -203,7 +203,7 @@ extension MissionControlAccessibility {
       } else { previous = nil }
       await dragPause(40_000_000)
     }
-    throw SystemFailure.unavailable(String(localized: "The source thumbnail did not expand and stabilize. The desktop was not grabbed."))
+    throw SystemFailure.sourceThumbnailUnstable
   }
 
   private func tileExpanded(_ tile: AXUIElement, bar: AXUIElement, centered: Bool) -> Bool {

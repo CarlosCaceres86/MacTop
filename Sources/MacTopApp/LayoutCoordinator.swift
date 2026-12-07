@@ -226,23 +226,27 @@ final class LayoutCoordinator {
         onChange?()
     }
 
-    private func stableSnapshot() async throws -> DesktopSnapshot {
+    private func stableSnapshot(afterVerifiedMove verifiedMove: DesktopSnapshot? = nil) async throws -> DesktopSnapshot {
         var didStabilize = false
         defer { if !didStabilize { clearDetectedConfiguration() } }
         publish(String(localized: "Waiting for displays and desktops to stabilize…"))
         var previous: DesktopSnapshot?
         var repetitions = 0
+        var fastReference = verifiedMove
+        // Up to two fast samples can precede fallback. Keep the slow read budget.
+        let maximumReads = verifiedMove == nil ? 30 : 32
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
         var lastIssue = String(localized: "The displays or desktops did not stabilize.")
-        for attempt in 0..<30 {
+        for attempt in 0..<maximumReads {
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { break }
-            if attempt > 0 { try await dependencies.pause(.milliseconds(500)) }
+            if attempt > 0 { try await dependencies.pause(.milliseconds(fastReference == nil ? 500 : 100)) }
             let snapshot: DesktopSnapshot
             do { snapshot = try await dependencies.displaySnapshot() }
             catch is CancellationError { throw CancellationError() }
             catch {
                 lastIssue = error.localizedDescription
+                fastReference = nil
                 repetitions = 0
                 previous = nil
                 continue
@@ -253,9 +257,13 @@ final class LayoutCoordinator {
             guard snapshot.isComplete, !snapshot.displays.isEmpty,
                   snapshot.displays.allSatisfy({ $0.frame.isValid && !$0.spaces.isEmpty && $0.spaces.allSatisfy({ $0.id > 0 && $0.kind != .unknown }) }) else {
                 lastIssue = String(localized: "The display or desktop inventory is still incomplete.")
+                fastReference = nil
                 repetitions = 0
                 previous = nil
                 continue
+            }
+            if let reference = fastReference, !snapshot.hasSameDisplayStructure(as: reference) {
+                fastReference = nil
             }
             let unchanged = previous.map { snapshot.hasSameDisplayStructure(as: $0) } ?? false
             repetitions = unchanged ? repetitions + 1 : 1
@@ -485,7 +493,11 @@ final class LayoutCoordinator {
                     if !notes.contains(reason) { notes.append(reason) }
                 }
                 try Task.checkCancellation()
-                let stable = try await stableSnapshot()
+                let stable = if case .move = step {
+                    try await stableSnapshot(afterVerifiedMove: observed)
+                } else {
+                    try await stableSnapshot()
+                }
                 guard stable.hasSameDisplayStructure(as: observed) else {
                     invalidateEnvironment()
                     throw CoordinatorError.message(String(localized: "The display setup changed after desktop recovery. MacTop canceled the remaining window moves."))

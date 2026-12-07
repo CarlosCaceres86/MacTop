@@ -163,6 +163,13 @@ public enum OrdinaryDesktopReturn {
     private static func plan(profile: LayoutProfile, snapshot: DesktopSnapshot, registries: [ExternalDesktopRegistry], sessionID: UUID, complete: Bool) throws -> ExternalDesktopRecoveryStep {
         let destinations = try context(profile: profile, snapshot: snapshot, registries: registries, complete: complete)
         let (resolved, reserved) = try resolve(destinations: destinations, profile: profile, snapshot: snapshot, sessionID: sessionID)
+        let outboundIDs = Set(zip(destinations, resolved).flatMap { destination, locations in
+            locations.compactMap { location -> UInt64? in
+                guard let location, location.display.id != destination.display.id else { return nil }
+                return location.space.id
+            }
+        })
+        var deferredReorder: OrdinaryDesktopReturnStep?
         var blocked: [OrdinaryDesktopReturnStep] = []
         var unsupported = false
         var missing: [(display: DisplaySnapshot, slot: Int)] = []
@@ -176,6 +183,9 @@ public enum OrdinaryDesktopReturn {
                 }) { unsupported = true }
                 continue
             }
+            let remainingOnTarget = target.spaces.filter { !outboundIDs.contains($0.id) }
+            let orderedAfterReturns = remainingOnTarget.count >= destination.saved.spaces.count &&
+                zip(resolved[index], remainingOnTarget).allSatisfy { location, space in location?.space.id == space.id }
             var available = target.spaces.filter { !reserved.contains($0.id) }.makeIterator()
             for slot in destination.saved.spaces.indices {
                 let location: Located?
@@ -189,12 +199,18 @@ public enum OrdinaryDesktopReturn {
                 guard location.space.kind == .ordinary else { throw changed(String(localized: "An identified destination is no longer an ordinary desktop.")) }
                 let step = OrdinaryDesktopReturnStep(spaceID: location.space.id, stableUUID: location.space.stableUUID,
                     sourceDisplayID: source.id, targetDisplayID: target.id, targetIndex: targetIndex, slot: slot)
+                // Returning identified outbound desktops can correct this order on its own.
+                if source.id == target.id && orderedAfterReturns {
+                    deferredReorder = deferredReorder ?? step
+                    continue
+                }
                 if source.id == target.id || (source.spaces.allSatisfy({ $0.kind == .ordinary }) && source.spaces.count > 1 && target.spaces.count < OrdinaryDesktopAddition.maximumOrdinaryDesktops) {
                     return .move(step)
                 }
                 blocked.append(step)
             }
         }
+        if let deferredReorder { return .move(deferredReorder) }
         guard !unsupported else {
             throw changed(String(localized: "A display with full-screen or Split View spaces no longer matches its saved destinations. Restore its desktop sequence manually before retrying."))
         }

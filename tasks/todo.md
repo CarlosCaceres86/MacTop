@@ -33,6 +33,12 @@ The user had three numbered desktops on the external monitor. On disconnecting i
 
 With 0.1.1 the user reported that restoration appeared to work. With 0.1.2 they observed a noticeable speed improvement and asked to avoid repeatedly opening Mission Control.
 
+### Reconnection performance in 0.1.11
+
+- The planner defers a local reorder when the complete saved order will already be correct after identified outbound desktops leave that display. It retains the reorder for a blocked return.
+- For a simulated Lenovo reconnection, 0.1.10 planned two cross-display moves. 0.1.11 added two local reorders. With the new planner the case takes two moves and nine display reads, down from four moves and fifteen reads. With real coordinator pauses and simulated display reads and gestures, the run went from 5.22 s to 3.15 s. Cable detection, native animation and Accessibility timing remain to be measured on the MacBook.
+- After a verified drag, the coordinator samples at 100 ms while fresh inventories match the verified result. An error, incomplete inventory or structural difference switches that verification back to 500 ms. The initial cadence, creation cadence and 15-second deadline remain. With two simulated drags, the updated run took 1.48 s versus 3.16 s with the same planner and the original cadence.
+
 ### Per-monitor profiles in 0.1.9 (10)
 
 - The shared profile remains in `macbook.json`. Each external monitor has its layout and desktop record in two files with a suffix derived from its identifier. Restoration still checks the monitor identifier and the record's capture date.

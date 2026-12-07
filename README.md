@@ -32,7 +32,7 @@ Unplug your home monitor and macOS may move its desktops to your MacBook. Plug i
 
 ## Installation
 
-You need a MacBook running **macOS 26.4 or later**. Connect external monitors in extended mode. In **System Settings → Desktop & Dock → Mission Control**, turn on **Displays have separate Spaces**. MacTop restores numbered Mission Control desktops. The multi-monitor support in 0.1.11 is in beta and ready for testing on different MacBook and dock setups.
+You need a MacBook running **macOS 26.4 or later**. Connect external monitors in extended mode. In **System Settings → Desktop & Dock → Mission Control**, turn on **Displays have separate Spaces**. MacTop restores numbered Mission Control desktops. Multi-monitor support is in beta and ready for testing on different MacBook and dock setups.
 
 ### Homebrew
 
@@ -51,7 +51,7 @@ brew upgrade --cask mactop-desk
 
 ### Manual download
 
-**[Download MacTop 0.1.11 Beta 1](https://github.com/CarlosCaceres86/MacTop/releases/download/v0.1.11-beta.1/MacTop-0.1.11-universal.zip)** for Apple silicon and Intel Macs. Unzip the download and move `MacTop.app` to **Applications**.
+**[Download MacTop 0.1.12 Beta 1](https://github.com/CarlosCaceres86/MacTop/releases/download/v0.1.12-beta.1/MacTop-0.1.12-universal.zip)** for Apple silicon and Intel Macs. Unzip the download and move `MacTop.app` to **Applications**.
 
 After installing, open MacTop from **Applications**. MacTop appears in the menu bar. Grant **Accessibility** permission when prompted so it can move windows and use Mission Control.
 

@@ -37,6 +37,67 @@ final class OrdinaryDesktopMultiDisplayTests: XCTestCase {
         return after
     }
 
+    func testReturningOutboundDesktopsRestoresTheLaptopOrderWithoutLocalMoves() throws {
+        let desktops = (1...8).map { space(UInt64($0), UUID()) }
+        let captured = snapshot([Array(desktops.prefix(5)), Array(desktops.suffix(3))])
+        let profile = try LayoutProfile.capture(snapshot: captured)
+        let registries = try registries(profile)
+        var current = snapshot([[0, 1, 2, 7, 6, 3, 4].map { desktops[$0] }, [desktops[5]]])
+
+        for expectedID in [UInt64(7), 8] {
+            guard case let .move(step) = try OrdinaryDesktopReturn.nextStep(
+                profile: profile, snapshot: current, registries: registries, sessionID: session
+            ) else { return XCTFail("Expected a return to the external monitor") }
+            XCTAssertEqual(step.sourceDisplayID, "builtin")
+            XCTAssertEqual(step.targetDisplayID, "monitor1")
+            XCTAssertEqual(step.spaceID, expectedID)
+            current = try apply(step, to: current)
+        }
+        XCTAssertTrue(current.hasSameDisplayStructure(as: captured))
+        XCTAssertEqual(try OrdinaryDesktopReturn.nextStep(
+            profile: profile, snapshot: current, registries: registries, sessionID: session
+        ), .ready)
+    }
+
+    func testOrdersAnExternalDesktopBeforeReturningTheNextOne() throws {
+        let captured = snapshot([[space(1, a)], [space(10, b), space(11, c), space(12, d)]])
+        let profile = try LayoutProfile.capture(snapshot: captured)
+        let registries = try registries(profile)
+        var current = snapshot([[space(1, a), space(11, c)], [space(12, d), space(100), space(10, b)]])
+
+        for expectedID in [UInt64(10), 11] {
+            guard case let .move(step) = try OrdinaryDesktopReturn.nextStep(
+                profile: profile, snapshot: current, registries: registries, sessionID: session
+            ) else { return XCTFail("Expected a desktop move") }
+            XCTAssertEqual(step.spaceID, expectedID)
+            current = try apply(step, to: current)
+        }
+        XCTAssertEqual(current.displays[1].spaces.map(\.id), [10, 11, 12, 100])
+        XCTAssertEqual(try OrdinaryDesktopReturn.nextStep(
+            profile: profile, snapshot: current, registries: registries, sessionID: session
+        ), .ready)
+    }
+
+    func testKeepsLocalReorderingWhenTheOutboundDestinationIsFull() throws {
+        let captured = snapshot([[space(1, a), space(2, b)], [space(3, c)]])
+        let profile = try LayoutProfile.capture(snapshot: captured)
+        let registries = try registries(profile)
+        var current = snapshot([[space(3, c), space(1, a), space(2, b)], (100...115).map { space(UInt64($0)) }])
+
+        for expectedID in [UInt64(1), 2] {
+            guard case let .move(step) = try OrdinaryDesktopReturn.nextStep(
+                profile: profile, snapshot: current, registries: registries, sessionID: session
+            ) else { return XCTFail("Expected a local move while the monitor is full") }
+            XCTAssertEqual(step.sourceDisplayID, "builtin")
+            XCTAssertEqual(step.targetDisplayID, "builtin")
+            XCTAssertEqual(step.spaceID, expectedID)
+            current = try apply(step, to: current)
+        }
+        XCTAssertThrowsError(try OrdinaryDesktopReturn.nextStep(
+            profile: profile, snapshot: current, registries: registries, sessionID: session
+        ))
+    }
+
     func testSoleDesktopSwapCreatesOneRetainedAuxiliaryThenReturnsAllOwners() throws {
         let profile = try LayoutProfile.capture(snapshot: snapshot([[space(1,a)], [space(2,b)], [space(3,c)]]))
         let registries = try registries(profile)
@@ -88,7 +149,11 @@ final class OrdinaryDesktopMultiDisplayTests: XCTestCase {
         try registries[1].recordCreated(before: current, after: after, slot: try XCTUnwrap(slot), sessionID: session)
         XCTAssertEqual(registries[1].slots[0].sessionSpaceID, 200)
         guard case let .move(step) = try OrdinaryDesktopReturn.nextStep(profile: profile, snapshot: after, registries: registries, sessionID: session) else { return XCTFail() }
-        XCTAssertEqual(step.spaceID, 200)
+        XCTAssertEqual(step.spaceID, 3)
+        let restored = try apply(step, to: after)
+        XCTAssertEqual(restored.displays[1].spaces.map(\.id), [200])
+        XCTAssertEqual(restored.displays[2].spaces.map(\.id), [3, 100])
+        XCTAssertEqual(try OrdinaryDesktopReturn.nextStep(profile: profile, snapshot: restored, registries: registries, sessionID: session), .ready)
     }
 
     func testBuiltInRegistryCreationUsesObservedIDAndKeepsLegacyEncoding() throws {
