@@ -111,11 +111,16 @@ public final class MacWindowSystem {
       }, reposition: { try self.reposition(move, window: $0, displays: $1.displays) })
   }
 
-  package func makeDesktopRecoverySession() -> DesktopRecoverySession {
+  package func makeDesktopRecoverySession(allowExtraOpeningWait: Bool) -> DesktopRecoverySession {
     let missionControl = MissionControlAccessibility()
     return DesktopRecoverySession(
       snapshot: displaySnapshot,
-      open: { try await missionControl.open(displayCount: $0) },
+      open: { expected, isInitial in
+        let extendWhile: (() -> Bool)? = allowExtraOpeningWait && isInitial ? {
+          (try? missionControl.physicalDisplays(expected: expected)) != nil
+        } : nil
+        return try await missionControl.open(displayCount: expected.displays.count, extendWhile: extendWhile)
+      },
       requireOpen: { try await missionControl.requireOpen(displayCount: $0) },
       close: missionControl.close,
       press: { try missionControl.pressAdd(displayID: $0, expected: $1) },

@@ -50,7 +50,7 @@ final class MissionControlAccessibility {
     await Task.detached { try? await Task.sleep(nanoseconds: 100_000_000) }.value
   }
 
-  func open(displayCount: Int) async throws -> Bool {
+  func open(displayCount: Int, extendWhile: (() -> Bool)? = nil) async throws -> Bool {
     guard AXIsProcessTrusted() else { throw MacTopCoreError.missingPermission }
     if isPresent {
       for _ in 0..<30 {
@@ -70,13 +70,38 @@ final class MissionControlAccessibility {
         else { continuation.resume() }
       }
     }
-    for _ in 0..<30 {
-      if isReady(displayCount: displayCount) { return true }
-      await Self.pause()
-    }
+    if await Self.waitForOwnedOpening(
+      isReady: { self.isReady(displayCount: displayCount) },
+      isPresent: { self.isPresent }, extendWhile: extendWhile
+    ) { return true }
     // Opening may have completed late; close only the UI that this call requested.
     try? await close()
+    try Task.checkCancellation()
     throw SystemFailure.unavailable(String(localized: "Mission Control did not show the display groups in time."))
+  }
+
+  static func waitForOwnedOpening(
+    isReady: () -> Bool, isPresent: () -> Bool, extendWhile: (() -> Bool)?,
+    pause: (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+    now: () -> ContinuousClock.Instant = { .now }
+  ) async -> Bool {
+    let pollInterval = Duration.milliseconds(100)
+    for _ in 0..<30 {
+      guard !Task.isCancelled else { return false }
+      if isReady() { return true }
+      await pause(pollInterval)
+    }
+
+    guard let extendWhile else { return false }
+    let deadline = now().advanced(by: .seconds(2))
+    while !Task.isCancelled, now() < deadline, extendWhile() {
+      if isReady() { return now() < deadline }
+      guard isPresent() else { break }
+      let remaining = now().duration(to: deadline)
+      guard remaining > .zero else { break }
+      await pause(min(pollInterval, remaining))
+    }
+    return false
   }
 
   func requireOpen(displayCount: Int) async throws {

@@ -51,6 +51,7 @@ final class DesktopRecoverySessionTests: XCTestCase {
     _ = try await session.placeOrdinaryDesktop(ui.step(2), expected: ui.state)
     try await session.finish()
     XCTAssertEqual(ui.physicalOpens, 2)
+    XCTAssertEqual(ui.initialOpenings, [true, false])
     XCTAssertEqual(ui.closes, 1)
   }
 
@@ -295,6 +296,7 @@ private final class RecoveryUI {
   var present: Bool
   var physicalOpens = 0
   var openCalls = 0
+  var initialOpenings: [Bool] = []
   var closes = 0
   var drags = 0
   var presses = 0
@@ -332,8 +334,9 @@ private final class RecoveryUI {
   func session() -> DesktopRecoverySession {
     DesktopRecoverySession(
       snapshot: { self.reads += 1; return self.state },
-      open: { _ in
+      open: { _, isInitial in
         self.openCalls += 1
+        self.initialOpenings.append(isInitial)
         await self.openWait?()
         let opened = !self.present
         if opened { self.physicalOpens += 1; self.present = true }

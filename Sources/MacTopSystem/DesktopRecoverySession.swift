@@ -4,7 +4,7 @@ import MacTopCore
 @MainActor
 package final class DesktopRecoverySession {
   private let snapshot: () async throws -> DesktopSnapshot
-  private let open: (Int) async throws -> Bool
+  private let open: (DesktopSnapshot, _ isInitial: Bool) async throws -> Bool
   private let requireOpen: (Int) async throws -> Void
   private let close: () async throws -> Void
   private let press: (String, DesktopSnapshot) throws -> Void
@@ -21,7 +21,7 @@ package final class DesktopRecoverySession {
 
   init(
     snapshot: @escaping () async throws -> DesktopSnapshot,
-    open: @escaping (Int) async throws -> Bool,
+    open: @escaping (DesktopSnapshot, _ isInitial: Bool) async throws -> Bool,
     requireOpen: @escaping (Int) async throws -> Void,
     close: @escaping () async throws -> Void,
     press: @escaping (String, DesktopSnapshot) throws -> Void,
@@ -41,7 +41,7 @@ package final class DesktopRecoverySession {
     defer { operating = false; end() }
     return try await DesktopAdditionExecution.execute(
       displayID: displayID, expected: expected, snapshot: snapshot,
-      open: { try await self.ensureOpen(displayCount: expected.displays.count) }, close: {},
+      open: { try await self.ensureOpen(expected: expected) }, close: {},
       press: { try self.press(displayID, expected) }, pause: pause, attempts: attempts)
   }
 
@@ -50,9 +50,9 @@ package final class DesktopRecoverySession {
     defer { operating = false; end() }
     return try await DesktopPlacementExecution.execute(
       step: step, expected: expected, snapshot: snapshot,
-      open: { try await self.ensureOpen(displayCount: expected.displays.count) }, close: {},
+      open: { try await self.ensureOpen(expected: expected) }, close: {},
       activate: activate, drag: drag,
-      resumeAfterActivation: { try await self.reopenAfterActivation(displayCount: expected.displays.count) },
+      resumeAfterActivation: { try await self.reopenAfterActivation(expected: expected) },
       pause: pause, attempts: attempts)
   }
 
@@ -73,19 +73,19 @@ package final class DesktopRecoverySession {
     operating = true
   }
 
-  private func ensureOpen(displayCount: Int) async throws -> Bool {
+  private func ensureOpen(expected: DesktopSnapshot) async throws -> Bool {
     if started {
       // A disappearance between ordinary actions is user intervention, never an invitation to reopen.
-      try await requireOpen(displayCount)
+      try await requireOpen(expected.displays.count)
     } else {
-      openedByUs = try await open(displayCount)
+      openedByUs = try await open(expected, true)
       started = true
     }
     return false
   }
 
-  private func reopenAfterActivation(displayCount: Int) async throws {
+  private func reopenAfterActivation(expected: DesktopSnapshot) async throws {
     // The executor authorizes this only after an unambiguous press and verified sibling activation.
-    _ = try await open(displayCount)
+    _ = try await open(expected, false)
   }
 }

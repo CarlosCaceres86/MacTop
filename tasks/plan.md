@@ -43,6 +43,8 @@ The user observed that 0.1.2 was faster and asked to move their three desktops i
 
 If a desktop to be moved is active, MacTop activates another desktop on that display. The user accepted that the app may reopen Mission Control if it left the view during that change and can confirm it. If the view disappears between two ordinary gestures, the batch stops and the user decides when to retry.
 
+On automatic reconnection with an external display, the first opening initiated by MacTop can wait up to two extra seconds for the display groups. The wait only continues while Mission Control is visible and the physical displays match. This gives macOS time to expose the controls after reconnecting and keeps the normal single-opening path fast.
+
 The external monitor's three numbered desktops allow us to start by moving ordinary windows to existing destinations. The built-in display still needs to be inventoried. Only if it contains a full-screen app or Split View pair that forms part of the requested layout will restoration of its mode and position be tested. That result would inform agreement on an extension before implementation.
 
 ## Acceptance criteria

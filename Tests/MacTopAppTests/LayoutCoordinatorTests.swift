@@ -660,6 +660,23 @@ final class LayoutCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.status.hasPrefix("Pending"))
     }
 
+    func testExtraMissionControlOpeningWaitIsScopedToAutomaticReconnect() async throws {
+        for automaticReconnect in [false, true] {
+            let rig = Rig()
+            rig.saved = [try LayoutProfile.capture(snapshot: Rig.originalDesktops())]
+            rig.current = Rig.originalDesktops(migrated: true)
+            let coordinator = rig.coordinator(automatic: true)
+            if automaticReconnect {
+                coordinator.receive(.screensChanged)
+            } else {
+                coordinator.restoreNow()
+            }
+            await coordinator.waitUntilIdle()
+            XCTAssertEqual(rig.extraOpeningWaits, [automaticReconnect])
+            XCTAssertTrue(coordinator.status.hasPrefix("Restored"))
+        }
+    }
+
     func testCancellationAndReplacementHidePhaseBeforeSuspendedMoveReturns() async throws {
         for action in 0..<8 {
             let rig = Rig()
@@ -1783,6 +1800,7 @@ private final class Rig {
     private var registries: [ExternalDesktopRegistry] = []
     var registrySaveCount = 0
     var sessionCount = 0
+    var extraOpeningWaits: [Bool] = []
     var finishCount = 0
     var finishFails = false
     var onFinishAsync: (() async -> Void)?
@@ -1832,8 +1850,9 @@ private final class Rig {
             if let store = self.store { try store.save(profile); return }
             self.saved.removeAll { $0.topology == profile.topology }
             self.saved.append(profile)
-        }, makeDesktopRecoverySession: {
+        }, makeDesktopRecoverySession: { allowExtraOpeningWait in
             self.sessionCount += 1
+            self.extraOpeningWaits.append(allowExtraOpeningWait)
             return .init(addOrdinaryDesktop: { displayID, expected in
                 XCTAssertEqual(expected.displays, self.current.displays)
                 self.additions.append(displayID)

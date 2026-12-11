@@ -53,8 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             move: { try await system.move($0, expectedTopology: $1) },
             load: { try store.load($0) },
             save: { try store.save($0) },
-            makeDesktopRecoverySession: {
-                let session = system.makeDesktopRecoverySession()
+            makeDesktopRecoverySession: { allowExtraOpeningWait in
+                let session = system.makeDesktopRecoverySession(allowExtraOpeningWait: allowExtraOpeningWait)
                 return .init(
                     addOrdinaryDesktop: { try await session.addOrdinaryDesktop(displayID: $0, expected: $1) },
                     placeOrdinaryDesktop: { try await session.placeOrdinaryDesktop($0, expected: $1) },

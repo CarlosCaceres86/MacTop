@@ -25,7 +25,7 @@ final class LayoutCoordinator {
         var move: (WindowMove, DesktopSnapshot) async throws -> Void
         var load: (ProfileTopology) throws -> LayoutProfile?
         var save: (LayoutProfile) throws -> Void
-        var makeDesktopRecoverySession: () -> DesktopRecoverySession = { .init() }
+        var makeDesktopRecoverySession: (_ allowExtraOpeningWait: Bool) -> DesktopRecoverySession = { _ in .init() }
         var loadDesktopRegistry: (LayoutProfile, DisplayRole) throws -> ExternalDesktopRegistry? = { _, _ in nil }
         var saveDesktopRegistry: (ExternalDesktopRegistry, LayoutProfile) throws -> Void = { _, _ in }
         var pause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -438,6 +438,7 @@ final class LayoutCoordinator {
         var notes: [String] = []
         var session: DesktopRecoverySession?
         var gestureStarted = false
+        let allowExtraOpeningWait = reconnectDisplays != nil && profile.topology.hasExternalDisplays
         let slots = profile.displays.reduce(0) { $0 + $1.spaces.count }
         do {
             // Allow a return, fallback creation and reorder per slot, plus a retained auxiliary per display.
@@ -458,7 +459,7 @@ final class LayoutCoordinator {
                 case .move(let move):
                     let name = displayName(move.targetDisplayID, in: current.displays)
                     publish(String(localized: "Returning desktop \(move.targetIndex + 1) to \(name)…"))
-                    let activeSession = session ?? dependencies.makeDesktopRecoverySession()
+                    let activeSession = session ?? dependencies.makeDesktopRecoverySession(allowExtraOpeningWait)
                     session = activeSession
                     try Task.checkCancellation()
                     setRestorationPhase(.recoveringDesktops)
@@ -475,7 +476,7 @@ final class LayoutCoordinator {
                     }
                     let name = displayName(displayID, in: current.displays)
                     publish(String(localized: "Creating a desktop on \(name)…"))
-                    let activeSession = session ?? dependencies.makeDesktopRecoverySession()
+                    let activeSession = session ?? dependencies.makeDesktopRecoverySession(allowExtraOpeningWait)
                     session = activeSession
                     try Task.checkCancellation()
                     setRestorationPhase(.recoveringDesktops)
