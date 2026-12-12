@@ -1,45 +1,126 @@
 import AppKit
 import ApplicationServices
 import MacTopCore
+import OSLog
 
 struct MissionControlDisplayGroup {
   let displayID: UInt32?
   let frame: CGRect?
 }
 
-// A missing AXDisplayID is accepted only when every live display has exactly one matching group.
+struct MissionControlDesktopBar {
+  let list: AXUIElement
+  let buttons: [AXUIElement]
+
+  func matches(_ display: DisplaySnapshot) -> Bool {
+    !display.spaces.isEmpty && display.spaces.allSatisfy { $0.kind == .ordinary }
+      && buttons.count == display.spaces.count
+  }
+}
+
+// Every physical display must be associated, even when the requested display has an exact AXDisplayID.
+func missionControlDisplayIndices(
+  groups: [MissionControlDisplayGroup], displays: [UInt32: CGRect]
+) throws -> [UInt32: Int] {
+  guard groups.count == displays.count else { throw missionControlUnavailable() }
+  var associated: [UInt32: Int] = [:]
+  for (index, group) in groups.enumerated() {
+    let id: UInt32
+    if let explicit = group.displayID {
+      guard displays[explicit] != nil else { throw missionControlUnavailable() }
+      id = explicit
+    } else {
+      guard let frame = group.frame else { throw missionControlUnavailable() }
+      let matching = displays.filter { _, actual in
+        abs(frame.minX - actual.minX) < 0.5 && abs(frame.minY - actual.minY) < 0.5
+          && abs(frame.width - actual.width) < 0.5 && abs(frame.height - actual.height) < 0.5
+      }.map(\.key)
+      guard matching.count == 1, let match = matching.first else { throw missionControlUnavailable() }
+      id = match
+    }
+    guard associated[id] == nil else { throw missionControlUnavailable() }
+    associated[id] = index
+  }
+  return associated
+}
+
 func missionControlDisplayIndex(
   target: UInt32, groups: [MissionControlDisplayGroup], displays: [UInt32: CGRect]
 ) throws -> Int {
-  guard displays[target] != nil else { throw missionControlUnavailable() }
-  let exact = groups.indices.filter { groups[$0].displayID == target }
-  if exact.count == 1 { return exact[0] }
-  guard exact.isEmpty, groups.count == displays.count else { throw missionControlUnavailable() }
-  var associated: [UInt32: Int] = [:]
-  for (index, group) in groups.enumerated() {
-    guard let frame = group.frame else { throw missionControlUnavailable() }
-    let matching = displays.filter { _, actual in
-      abs(frame.minX - actual.minX) < 0.5 && abs(frame.minY - actual.minY) < 0.5
-        && abs(frame.width - actual.width) < 0.5 && abs(frame.height - actual.height) < 0.5
-    }.map(\.key)
-    guard matching.count == 1, let id = matching.first, associated[id] == nil,
-      group.displayID == nil || group.displayID == id else { throw missionControlUnavailable() }
-    associated[id] = index
+  guard let index = try missionControlDisplayIndices(groups: groups, displays: displays)[target] else {
+    throw missionControlUnavailable()
   }
-  guard let index = associated[target] else { throw missionControlUnavailable() }
   return index
+}
+
+enum MissionControlReadinessRequirement: Equatable {
+  case create(displayID: String)
+  case move(OrdinaryDesktopReturnStep)
+}
+
+enum MissionControlReadinessIssue: String, Equatable {
+  case missingDisplayGroups, ambiguousDisplayGroups, physicalDisplays
+  case sourceBar, targetBar, sourceThumbnails, targetThumbnails, targetAddControl
+
+  var message: String {
+    switch self {
+    case .missingDisplayGroups:
+      String(localized: "Mission Control is not ready: display groups are missing. Check that every display appears, then retry.")
+    case .ambiguousDisplayGroups:
+      String(localized: "Mission Control is not ready: display groups cannot be uniquely associated. Check the display arrangement, then retry.")
+    case .physicalDisplays:
+      String(localized: "Mission Control is not ready: the physical display layout changed. Check the connected displays, then retry.")
+    case .sourceBar:
+      String(localized: "Mission Control is not ready: the source desktop bar is missing or ambiguous. Reopen Mission Control, then retry.")
+    case .targetBar:
+      String(localized: "Mission Control is not ready: the destination desktop bar is missing or ambiguous. Reopen Mission Control, then retry.")
+    case .sourceThumbnails:
+      String(localized: "Mission Control is not ready: source desktop thumbnails are incomplete. Wait for them to appear, then retry.")
+    case .targetThumbnails:
+      String(localized: "Mission Control is not ready: destination desktop thumbnails are incomplete. Wait for them to appear, then retry.")
+    case .targetAddControl:
+      String(localized: "Mission Control is not ready: the destination “+” control is missing or ambiguous. Reopen Mission Control, then retry.")
+    }
+  }
+}
+
+struct MissionControlReadinessControls {
+  var barIsValid = false
+  var thumbnailsAreValid = false
+  var addControlIsValid = false
+}
+
+func missionControlControlIssue(
+  requirement: MissionControlReadinessRequirement,
+  controls: (String) -> MissionControlReadinessControls
+) -> MissionControlReadinessIssue? {
+  switch requirement {
+  case .create(let displayID):
+    return controls(displayID).addControlIsValid ? nil : .targetAddControl
+  case .move(let step):
+    let source = controls(step.sourceDisplayID)
+    guard source.barIsValid else { return .sourceBar }
+    guard source.thumbnailsAreValid else { return .sourceThumbnails }
+    if step.sourceDisplayID == step.targetDisplayID { return nil }
+    let target = controls(step.targetDisplayID)
+    guard target.barIsValid else { return .targetBar }
+    return target.thumbnailsAreValid ? nil : .targetThumbnails
+  }
 }
 
 func missionControlUnavailable() -> SystemFailure {
   .unavailable(String(localized: "Could not uniquely identify the display or Mission Control controls."))
 }
 
-func missionControlReady(displayCount: Int, expectedCount: Int, addButtonCounts: [Int]) -> Bool {
-  displayCount == expectedCount && addButtonCounts.count == expectedCount && addButtonCounts.allSatisfy { $0 == 1 }
-}
-
 @MainActor
 final class MissionControlAccessibility {
+  private static let logger = Logger(subsystem: "local.mactop.MacTop", category: "Restoration")
+
+  private static func readinessFailure(_ issue: MissionControlReadinessIssue) -> SystemFailure {
+    logger.error("Mission Control readiness failed: \(issue.rawValue, privacy: .public)")
+    return .unavailable(issue.message)
+  }
+
   nonisolated static func hostBundleIDs(majorVersion: Int) -> [String] {
     majorVersion >= 27 ? ["com.apple.WindowManager", "com.apple.dock"]
       : ["com.apple.dock", "com.apple.WindowManager"]
@@ -50,14 +131,24 @@ final class MissionControlAccessibility {
     await Task.detached { try? await Task.sleep(nanoseconds: 100_000_000) }.value
   }
 
-  func open(displayCount: Int, extendWhile: (() -> Bool)? = nil) async throws -> Bool {
+  func open(
+    expected: DesktopSnapshot, requirement: MissionControlReadinessRequirement,
+    extendWhile: (() -> Bool)? = nil
+  ) async throws -> Bool {
     guard AXIsProcessTrusted() else { throw MacTopCoreError.missingPermission }
+    var issue: MissionControlReadinessIssue = .missingDisplayGroups
+    func ready() -> Bool {
+      guard let current = readinessIssue(expected: expected, requirement: requirement) else { return true }
+      issue = current
+      return false
+    }
     if isPresent {
       for _ in 0..<30 {
-        if isReady(displayCount: displayCount) { return false }
+        try Task.checkCancellation()
+        if ready() { return false }
         await Self.pause()
       }
-      throw SystemFailure.unavailable(String(localized: "Mission Control was already open, but its displays are not ready."))
+      throw Self.readinessFailure(issue)
     }
     try Task.checkCancellation()
     let configuration = NSWorkspace.OpenConfiguration()
@@ -71,13 +162,13 @@ final class MissionControlAccessibility {
       }
     }
     if await Self.waitForOwnedOpening(
-      isReady: { self.isReady(displayCount: displayCount) },
+      isReady: ready,
       isPresent: { self.isPresent }, extendWhile: extendWhile
     ) { return true }
     // Opening may have completed late; close only the UI that this call requested.
     try? await close()
     try Task.checkCancellation()
-    throw SystemFailure.unavailable(String(localized: "Mission Control did not show the display groups in time."))
+    throw Self.readinessFailure(issue)
   }
 
   static func waitForOwnedOpening(
@@ -104,16 +195,18 @@ final class MissionControlAccessibility {
     return false
   }
 
-  func requireOpen(displayCount: Int) async throws {
+  func requireOpen(expected: DesktopSnapshot, requirement: MissionControlReadinessRequirement) async throws {
+    var issue: MissionControlReadinessIssue = .missingDisplayGroups
     for _ in 0..<30 {
       guard isPresent else {
         throw SystemFailure.changed(String(localized: "Mission Control closed during recovery. It will not be reopened."))
       }
-      if isReady(displayCount: displayCount) { return }
+      guard let current = readinessIssue(expected: expected, requirement: requirement) else { return }
+      issue = current
       try Task.checkCancellation()
       await Self.pause()
     }
-    throw missionControlUnavailable()
+    throw Self.readinessFailure(issue)
   }
 
   func close() async throws {
@@ -181,12 +274,39 @@ final class MissionControlAccessibility {
     return Self.children(application).contains { Self.identifier($0) == "mc" }
   }
 
-  private func isReady(displayCount: Int) -> Bool {
-    guard let root = root() else { return false }
-    let displays = Self.children(root).filter { Self.identifier($0) == "mc.display" }
-    return missionControlReady(
-      displayCount: displays.count, expectedCount: displayCount,
-      addButtonCounts: displays.map { Self.find($0, identifier: "mc.spaces.add", depth: 4).count })
+  private func readinessIssue(
+    expected: DesktopSnapshot, requirement: MissionControlReadinessRequirement
+  ) -> MissionControlReadinessIssue? {
+    guard let root = root() else { return .missingDisplayGroups }
+    let groups = Self.children(root).filter { Self.identifier($0) == "mc.display" }
+    // Avoid display inventory and AX subtree work until all groups have arrived.
+    guard groups.count >= expected.displays.count else { return .missingDisplayGroups }
+    guard groups.count == expected.displays.count else { return .ambiguousDisplayGroups }
+    guard let physical = try? physicalDisplays(expected: expected) else { return .physicalDisplays }
+    guard let indices = try? missionControlDisplayIndices(
+      groups: groups.map { .init(displayID: (Self.attribute($0, "AXDisplayID") as? NSNumber)?.uint32Value, frame: Self.frame($0)) },
+      displays: Dictionary(uniqueKeysWithValues: physical.map { ($0.id, $0.frame) })) else {
+      return .ambiguousDisplayGroups
+    }
+    return missionControlControlIssue(requirement: requirement) { displayID in
+      guard let display = expected.displays.first(where: { $0.id == displayID }),
+        let actual = physical.first(where: { $0.uuid.caseInsensitiveCompare(displayID) == .orderedSame }),
+        let index = indices[actual.id] else { return .init() }
+      let group = groups[index]
+      if case .create = requirement {
+        let adds = Self.find(group, identifier: "mc.spaces.add", depth: 4)
+        return .init(addControlIsValid: adds.count == 1 && Self.attribute(adds[0], kAXRoleAttribute) as? String == kAXButtonRole)
+      }
+      guard let bar = Self.desktopBar(in: group) else { return .init() }
+      return .init(barIsValid: true, thumbnailsAreValid: bar.matches(display))
+    }
+  }
+
+  static func desktopBar(in group: AXUIElement) -> MissionControlDesktopBar? {
+    let lists = find(group, identifier: "mc.spaces.list", depth: 4)
+    guard lists.count == 1, let list = lists.first else { return nil }
+    let buttons = children(list).filter { attribute($0, kAXRoleAttribute) as? String == kAXButtonRole }
+    return .init(list: list, buttons: buttons)
   }
 
   func physicalDisplays(expected: DesktopSnapshot) throws -> [(id: UInt32, uuid: String, frame: CGRect)] {

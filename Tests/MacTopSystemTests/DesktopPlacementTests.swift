@@ -28,6 +28,24 @@ final class DesktopPlacementTests: XCTestCase {
   }
 
   @MainActor
+  func testIntermediateArrivalIndexCanSettleWithoutACorrectiveDrag() async throws {
+    let before = state(builtIn: [1, 2], external: [3])
+    let intermediate = state(builtIn: [1], external: [3, 2])
+    let final = state(builtIn: [1], external: [2, 3])
+    var observed = before
+    var drags = 0
+    var pauses = 0
+    let result = try await DesktopPlacementExecution.execute(
+      step: step, expected: before, snapshot: { observed }, open: { true }, close: {},
+      activate: { _, _, _ in XCTFail("No activation needed") },
+      drag: { _, _ in drags += 1; observed = intermediate },
+      pause: { pauses += 1; observed = final }, attempts: 2)
+    XCTAssertEqual(result, final)
+    XCTAssertEqual(drags, 1)
+    XCTAssertEqual(pauses, 1)
+  }
+
+  @MainActor
   func testNoEffectDoesNotRetryDrag() async {
     let before = state(builtIn: [1, 2], external: [3])
     var drags = 0
@@ -41,6 +59,26 @@ final class DesktopPlacementTests: XCTestCase {
   }
 
   @MainActor
+  func testDelayedArrivalAfterReleasePollsUnchangedSnapshotWithoutRepeatingDrag() async throws {
+    let before = state(builtIn: [1, 2], external: [3])
+    let after = state(builtIn: [1], external: [2, 3])
+    var drags = 0
+    var observations = 0
+    var pauses = 0
+    let result = try await DesktopPlacementExecution.execute(
+      step: step, expected: before, snapshot: {
+        guard drags > 0 else { return before }
+        observations += 1
+        return observations == 1 ? before : after
+      }, open: { true }, close: {}, activate: { _, _, _ in },
+      drag: { _, _ in drags += 1 }, pause: { pauses += 1 }, attempts: 2)
+    XCTAssertEqual(result, after)
+    XCTAssertEqual(drags, 1)
+    XCTAssertEqual(observations, 2)
+    XCTAssertEqual(pauses, 1)
+  }
+
+  @MainActor
   func testRetriesSourceThumbnailPreparationOnce() async {
     let before = state(builtIn: [1, 2], external: [3])
     let after = state(builtIn: [1], external: [2, 3])
@@ -49,9 +87,10 @@ final class DesktopPlacementTests: XCTestCase {
       var preparations = 0
       var opens = 0
       var closes = 0
+      var reads = 0
       do {
         let result = try await DesktopPlacementExecution.execute(
-          step: step, expected: before, snapshot: { observed },
+          step: step, expected: before, snapshot: { reads += 1; return observed },
           open: { opens += 1; return true }, close: { closes += 1 },
           activate: { _, _, _ in XCTFail("The active desktop should stay in place") },
           drag: { _, _ in
@@ -69,7 +108,153 @@ final class DesktopPlacementTests: XCTestCase {
       XCTAssertEqual(preparations, 2)
       XCTAssertEqual(opens, 1)
       XCTAssertEqual(closes, 1)
+      XCTAssertEqual(reads, recovers ? 4 : 3, "A second preparation failure must skip post-drag observation")
     }
+  }
+
+  @MainActor
+  func testTransientReadAfterDragRetriesOnlyObservation() async throws {
+    let before = state(builtIn: [1, 2], external: [3])
+    let after = state(builtIn: [1], external: [2, 3])
+    var drags = 0
+    var observations = 0
+    var pauses = 0
+    let result = try await DesktopPlacementExecution.execute(
+      step: step, expected: before, snapshot: {
+        guard drags > 0 else { return before }
+        observations += 1
+        if observations == 1 { throw SystemFailure.snapshotReadTransient("Inventory unavailable") }
+        return after
+      }, open: { true }, close: {}, activate: { _, _, _ in },
+      drag: { _, _ in drags += 1; throw SystemFailure.partial("Drag reply failed") },
+      pause: { pauses += 1 }, attempts: 2)
+    XCTAssertEqual(result, after)
+    XCTAssertEqual(drags, 1)
+    XCTAssertEqual(observations, 2)
+    XCTAssertEqual(pauses, 1)
+  }
+
+  @MainActor
+  func testTransientReadAfterActivationRetriesOnlyObservationAndPassesFreshContext() async throws {
+    let before = state(builtIn: [1, 2], external: [3], current: 2)
+    let inactive = state(builtIn: [1, 2], external: [3])
+    let after = state(builtIn: [1], external: [2, 3])
+    var switches = 0
+    var observations = 0
+    var drags = 0
+    var resumes = 0
+    _ = try await DesktopPlacementExecution.execute(
+      step: step, expected: before, snapshot: {
+        if drags > 0 { return after }
+        guard switches > 0 else { return before }
+        observations += 1
+        if observations == 1 { throw SystemFailure.snapshotReadTransient("Inventory unavailable") }
+        return inactive
+      }, open: { true }, close: {}, activate: { _, _, _ in switches += 1 },
+      drag: { _, _ in drags += 1 },
+      resumeAfterActivation: { request, reference in
+        resumes += 1
+        XCTAssertEqual(request, self.step)
+        XCTAssertEqual(reference, inactive)
+      }, pause: {}, attempts: 2)
+    XCTAssertEqual(switches, 1)
+    XCTAssertEqual(observations, 2)
+    XCTAssertEqual(resumes, 1)
+    XCTAssertEqual(drags, 1)
+  }
+
+  @MainActor
+  func testTransientReadBudgetAfterDragStopsWithoutRepeatingGesture() async {
+    let before = state(builtIn: [1, 2], external: [3])
+    var drags = 0
+    var observations = 0
+    do {
+      _ = try await DesktopPlacementExecution.execute(
+        step: step, expected: before, snapshot: {
+          guard drags > 0 else { return before }
+          observations += 1
+          throw SystemFailure.snapshotReadTransient("Inventory unavailable")
+        }, open: { true }, close: {}, activate: { _, _, _ in },
+        drag: { _, _ in drags += 1 }, pause: {}, attempts: 2)
+      XCTFail("An unreadable result cannot certify a move")
+    } catch SystemFailure.partial {} catch { XCTFail("Unexpected error: \(error)") }
+    XCTAssertEqual(drags, 1)
+    XCTAssertEqual(observations, 2)
+  }
+
+  @MainActor
+  func testFatalReadAfterDragStopsImmediately() async {
+    let before = state(builtIn: [1, 2], external: [3])
+    var drags = 0
+    var observations = 0
+    do {
+      _ = try await DesktopPlacementExecution.execute(
+        step: step, expected: before, snapshot: {
+          guard drags > 0 else { return before }
+          observations += 1
+          throw SystemFailure.unavailable("Helper is missing")
+        }, open: { true }, close: {}, activate: { _, _, _ in },
+        drag: { _, _ in drags += 1 }, pause: { XCTFail("A fatal read must not retry") }, attempts: 3)
+      XCTFail("Missing helper must stop observation")
+    } catch SystemFailure.unavailable {} catch { XCTFail("Unexpected error: \(error)") }
+    XCTAssertEqual(observations, 1)
+    XCTAssertEqual(drags, 1)
+  }
+
+  @MainActor
+  func testTransientReadBeforeDragStopsBeforeGesture() async {
+    var drags = 0
+    var opens = 0
+    do {
+      _ = try await DesktopPlacementExecution.execute(
+        step: step, expected: state(builtIn: [1, 2], external: [3]),
+        snapshot: { throw SystemFailure.snapshotReadTransient("Inventory unavailable") },
+        open: { opens += 1; return true }, close: {}, activate: { _, _, _ in },
+        drag: { _, _ in drags += 1 }, pause: {}, attempts: 3)
+      XCTFail("Readback retries apply only after an issued gesture")
+    } catch SystemFailure.snapshotReadTransient {} catch { XCTFail("Unexpected error: \(error)") }
+    XCTAssertEqual(drags, 0)
+    XCTAssertEqual(opens, 0)
+  }
+
+  @MainActor
+  func testInconsistentSnapshotReadIsTypedAsTransient() async {
+    var reads = 0
+    do {
+      _ = try await MacWindowSystem.readSnapshot(
+        scope: .displays,
+        managedDisplays: {
+          reads += 1
+          return [ManagedDisplay(display: "built-in", current: UInt64(reads), spaces: [])]
+        }, physicalDisplays: { _ in [] }, hasPermission: { true }, inventory: { _ in ([], true) })
+      XCTFail("An inconsistent bracket must not return a snapshot")
+    } catch SystemFailure.snapshotReadTransient {} catch { XCTFail("Unexpected error: \(error)") }
+    XCTAssertEqual(reads, 6)
+  }
+
+  @MainActor
+  func testInventoryAcquisitionExitIsTransientAndOtherExitsAreFatal() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let helper = directory.appendingPathComponent("spacectl")
+    for status in [1, 2, 3] {
+      try Data("#!/bin/sh\nexit \(status)\n".utf8).write(to: helper)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+      do {
+        _ = try await MacWindowSystem(helperURL: helper).displaySnapshot()
+        XCTFail("A failed helper must not produce a snapshot")
+      } catch SystemFailure.snapshotReadTransient {
+        XCTAssertEqual(status, 1)
+      } catch SystemFailure.unavailable {
+        XCTAssertNotEqual(status, 1)
+      } catch { XCTFail("Unexpected error: \(error)") }
+    }
+    try Data("#!/bin/sh\nprintf '{'\n".utf8).write(to: helper)
+    do {
+      _ = try await MacWindowSystem(helperURL: helper).displaySnapshot()
+      XCTFail("Malformed output must not produce a snapshot")
+    } catch is DecodingError {} catch { XCTFail("Malformed output must remain fatal: \(error)") }
   }
 
   @MainActor
@@ -98,15 +283,23 @@ final class DesktopPlacementTests: XCTestCase {
     let before = state(builtIn: [1, 2], external: [3])
     var observed = before
     var drags = 0
+    var observations = 0
     do {
       _ = try await DesktopPlacementExecution.execute(
-        step: step, expected: before, snapshot: { observed }, open: { true }, close: {},
+        step: step, expected: before, snapshot: {
+          if drags > 0 {
+            observations += 1
+            if observations == 1 { throw SystemFailure.snapshotReadTransient("Inventory unavailable") }
+          }
+          return observed
+        }, open: { true }, close: {},
         activate: { _, _, _ in },
         drag: { _, _ in drags += 1; observed = self.state(builtIn: [1, 9], external: [3, 2]) },
-        pause: {}, attempts: 1)
+        pause: {}, attempts: 3)
       XCTFail("An extra desktop is not a certified arrival")
     } catch {}
     XCTAssertEqual(drags, 1)
+    XCTAssertEqual(observations, 2)
   }
 
   @MainActor
@@ -115,20 +308,28 @@ final class DesktopPlacementTests: XCTestCase {
     var observed = before
     var reads = 0
     var drags = 0
+    var transientReads = 0
     let operation = Task { @MainActor in
       try await DesktopPlacementExecution.execute(
-        step: step, expected: before, snapshot: { reads += 1; return observed },
+        step: step, expected: before, snapshot: {
+          reads += 1
+          if drags > 0 && transientReads == 0 {
+            transientReads += 1
+            throw SystemFailure.snapshotReadTransient("Inventory unavailable")
+          }
+          return observed
+        },
         open: { true }, close: {}, activate: { _, _, _ in },
         drag: { _, _ in
           drags += 1
           observed = self.state(builtIn: [1], external: [3, 2])
           withUnsafeCurrentTask { $0?.cancel() }
-        }, pause: {}, attempts: 1)
+        }, pause: {}, attempts: 2)
     }
     do { _ = try await operation.value; XCTFail("Cancelled operation must stop") }
     catch { XCTAssertTrue(error is CancellationError) }
     XCTAssertEqual(drags, 1)
-    XCTAssertEqual(reads, 3)
+    XCTAssertEqual(reads, 4)
   }
 
   @MainActor
@@ -231,9 +432,6 @@ final class DesktopPlacementTests: XCTestCase {
     XCTAssertEqual(try MissionControlTileGeometry.destinationAnchor(sourceIndex: 1, targetIndex: 0, sourceCount: 3, targetCount: 1, sameDisplay: false), .init(index: 0, before: true))
     XCTAssertEqual(try MissionControlTileGeometry.destinationAnchor(sourceIndex: 0, targetIndex: 2, sourceCount: 3, targetCount: 3, sameDisplay: true), .init(index: 2, before: false))
     XCTAssertThrowsError(try MissionControlTileGeometry.destinationAnchor(sourceIndex: 0, targetIndex: 3, sourceCount: 3, targetCount: 3, sameDisplay: true))
-    XCTAssertFalse(missionControlReady(displayCount: 1, expectedCount: 2, addButtonCounts: [1]))
-    XCTAssertFalse(missionControlReady(displayCount: 2, expectedCount: 2, addButtonCounts: [1, 0]))
-    XCTAssertTrue(missionControlReady(displayCount: 2, expectedCount: 2, addButtonCounts: [1, 1]))
   }
 
   private var step: OrdinaryDesktopReturnStep {

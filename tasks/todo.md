@@ -27,6 +27,12 @@ ditto -c -k --sequesterRsrc --keepParent dist/MacTop.app dist/MacTop-universal-n
 
 Check the ZIP on the MacBook with Accessibility enabled, including reconnecting a monitor with multiple desktops. [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
+### 0.1.14 Beta 1 (15)
+
+- 233 automated tests passed on the Mac Studio. Regression cases cover a temporary inventory read failure after an action, delayed and intermediate desktop order after release, and correction in a reused Mission Control session. The window coordinator also verifies a two-window restore with four full coordinator reads including the final inventory.
+- The [universal ZIP](https://github.com/CarlosCaceres86/MacTop/releases/download/v0.1.14-beta.1/MacTop-0.1.14-universal.zip) contains the Developer ID–signed, notarized app. The extracted app passed strict signature verification, ticket validation and Gatekeeper assessment. Both executables include arm64 and x86_64. The packaged helper read the Studio’s live desktop inventory.
+- SHA-256 `d5c3e2e0e662cd65dfe0bf4ad087570c22d0e10dc5337c5d64332bbb61b8ff72`. First-attempt success and veil duration on the MSI and Lenovo remain to be measured with the [hardware acceptance procedure](plan.md#acceptance-criteria).
+
 ### MacBook result with macOS 26.6.2
 
 The user had three numbered desktops on the external monitor. On disconnecting it, they observed macOS move its desktops to the laptop. On reconnecting it, the external monitor showed a single desktop and MacTop 0.1.0 failed to return the windows to their destinations. The number of desktops left on the built-in display at the end of that cycle is unknown. The ten-cycle series remains pending for the corrected version.

@@ -78,7 +78,9 @@ extension MissionControlAccessibility {
       let index = display.spaces.firstIndex(where: { $0.id == spaceID && $0.kind == .ordinary }) else {
       throw missionControlUnavailable()
     }
-    let bar = try desktopBar(displayID: displayID, expected: expected, root: tree.element)
+    guard let bar = try desktopBars(displayIDs: [displayID], expected: expected, root: tree.element)[displayID] else {
+      throw missionControlUnavailable()
+    }
     try Task.checkCancellation()
     let result = AXUIElementPerformAction(bar.buttons[index], kAXPressAction as CFString)
     guard result == .success else { throw SystemFailure.partial(String(localized: "Mission Control did not confirm activation of the sibling desktop.")) }
@@ -95,8 +97,10 @@ extension MissionControlAccessibility {
       step.stableUUID == nil || source.spaces[sourceIndex].stableUUID == step.stableUUID else {
       throw missionControlUnavailable()
     }
-    let sourceBar = try desktopBar(displayID: step.sourceDisplayID, expected: expected, root: tree.element)
-    let targetBar = try desktopBar(displayID: step.targetDisplayID, expected: expected, root: tree.element)
+    let bars = try desktopBars(displayIDs: [step.sourceDisplayID, step.targetDisplayID], expected: expected, root: tree.element)
+    guard let sourceBar = bars[step.sourceDisplayID], let targetBar = bars[step.targetDisplayID] else {
+      throw missionControlUnavailable()
+    }
     let anchor = try MissionControlTileGeometry.destinationAnchor(
       sourceIndex: sourceIndex, targetIndex: step.targetIndex,
       sourceCount: sourceBar.buttons.count, targetCount: targetBar.buttons.count,
@@ -115,9 +119,14 @@ extension MissionControlAccessibility {
     let grab = try await settledTile(tile, bar: sourceBar.list, centered: tree.centeredTiles)
     try await beforeGrab()
     // Re-resolve the physical UUIDs and AX counts immediately before grabbing.
-    let freshSource = try desktopBar(displayID: step.sourceDisplayID, expected: expected, root: tree.element)
-    let freshTarget = try desktopBar(displayID: step.targetDisplayID, expected: expected, root: tree.element)
-    guard CFEqual(freshSource.buttons[sourceIndex], tile), CFEqual(freshTarget.buttons[anchor.index], targetTile),
+    guard let freshTree = locatedRoot() else { throw missionControlUnavailable() }
+    let freshBars = try desktopBars(displayIDs: [step.sourceDisplayID, step.targetDisplayID], expected: expected, root: freshTree.element)
+    guard let freshSource = freshBars[step.sourceDisplayID], let freshTarget = freshBars[step.targetDisplayID] else {
+      throw missionControlUnavailable()
+    }
+    guard freshTree.centeredTiles == tree.centeredTiles,
+      CFEqual(freshSource.list, sourceBar.list), CFEqual(freshTarget.list, targetBar.list),
+      CFEqual(freshSource.buttons[sourceIndex], tile), CFEqual(freshTarget.buttons[anchor.index], targetTile),
       let rawGrab = Self.frame(tile), let freshBar = Self.frame(sourceBar.list) else {
       throw SystemFailure.changed(String(localized: "Mission Control rebuilt its thumbnails before the drag."))
     }
@@ -167,28 +176,27 @@ extension MissionControlAccessibility {
     }
     guard settled >= 7 else { throw SystemFailure.partial(String(localized: "The destination bar did not stabilize during the drag. The desktop location will be checked.")) }
     try pointer.send(.leftMouseUp, to: point)
-    await dragPause(200_000_000)
   }
 
-  private func desktopBar(
-    displayID: String, expected: DesktopSnapshot, root: AXUIElement
-  ) throws -> (list: AXUIElement, buttons: [AXUIElement]) {
+  private func desktopBars(
+    displayIDs: [String], expected: DesktopSnapshot, root: AXUIElement
+  ) throws -> [String: MissionControlDesktopBar] {
     let physical = try physicalDisplays(expected: expected)
-    guard let target = physical.first(where: { $0.uuid.caseInsensitiveCompare(displayID) == .orderedSame }),
-      let display = expected.displays.first(where: { $0.id == displayID }),
-      display.spaces.allSatisfy({ $0.kind == .ordinary }) else { throw missionControlUnavailable() }
     let groups = Self.children(root).filter { Self.identifier($0) == "mc.display" }
-    let index = try missionControlDisplayIndex(
-      target: target.id,
+    let indices = try missionControlDisplayIndices(
       groups: groups.map { .init(displayID: (Self.attribute($0, "AXDisplayID") as? NSNumber)?.uint32Value, frame: Self.frame($0)) },
       displays: Dictionary(uniqueKeysWithValues: physical.map { ($0.id, $0.frame) }))
-    let lists = Self.find(groups[index], identifier: "mc.spaces.list", depth: 4)
-    guard lists.count == 1, let list = lists.first else { throw missionControlUnavailable() }
-    let buttons = Self.children(list).filter { Self.attribute($0, kAXRoleAttribute) as? String == kAXButtonRole }
-    guard buttons.count == display.spaces.count else {
-      throw SystemFailure.changed(String(localized: "The number of Mission Control thumbnails does not match the inventory. None will be dragged."))
+    var bars: [String: MissionControlDesktopBar] = [:]
+    for displayID in displayIDs where bars[displayID] == nil {
+      guard let target = physical.first(where: { $0.uuid.caseInsensitiveCompare(displayID) == .orderedSame }),
+        let index = indices[target.id], let display = expected.displays.first(where: { $0.id == displayID }),
+        let bar = Self.desktopBar(in: groups[index]) else { throw missionControlUnavailable() }
+      guard bar.matches(display) else {
+        throw SystemFailure.changed(String(localized: "The number of Mission Control thumbnails does not match the inventory. None will be dragged."))
+      }
+      bars[displayID] = bar
     }
-    return (list, buttons)
+    return bars
   }
 
   private func settledTile(_ tile: AXUIElement, bar: AXUIElement, centered: Bool) async throws -> CGPoint {

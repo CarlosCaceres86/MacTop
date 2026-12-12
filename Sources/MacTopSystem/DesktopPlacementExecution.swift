@@ -9,7 +9,8 @@ enum DesktopPlacementExecution {
     open: () async throws -> Bool, close: () async throws -> Void,
     activate: (UInt64, String, DesktopSnapshot) throws -> Void,
     drag: (OrdinaryDesktopReturnStep, DesktopSnapshot) async throws -> Void,
-    resumeAfterActivation: (() async throws -> Void)? = nil,
+    resumeAfterActivation: ((OrdinaryDesktopReturnStep, DesktopSnapshot) async throws -> Void)? = nil,
+    requireOpen: ((OrdinaryDesktopReturnStep, DesktopSnapshot) async throws -> Void)? = nil,
     pause: () async -> Void = MissionControlAccessibility.pause, attempts: Int = 30
   ) async throws -> DesktopSnapshot {
     try Task.checkCancellation()
@@ -26,8 +27,20 @@ enum DesktopPlacementExecution {
       var request = step
       var reference = current
       for operation in 0..<2 {
-        if operation > 0 { current = try await snapshot() }
-        try requireUnchanged(reference, current: current, step: request)
+        if operation > 0 {
+          // The first post-release read can see an intermediate insertion index.
+          await pause()
+          try Task.checkCancellation()
+          current = try await snapshot()
+          if try OrdinaryDesktopReturn.isVerified(before: reference, after: current, step: request) {
+            try Task.checkCancellation()
+            if opened { try await close() }
+            return current
+          }
+          if try sourceDisplay(request, in: current).currentSpaceID != request.spaceID {
+            try await requireOpen?(request, current)
+          }
+        }
         current = try await makeInactive(
           request, reference: reference, current: current, snapshot: snapshot, open: open,
           activate: activate, resumeAfterActivation: resumeAfterActivation, pause: pause, attempts: attempts)
@@ -51,6 +64,9 @@ enum DesktopPlacementExecution {
               throw SystemFailure.changed(String(localized: "The active desktop changed before the thumbnail was grabbed."))
             }
             current = refreshed
+          } catch SystemFailure.sourceThumbnailUnstable {
+            // Both preparations stopped before mouse-down, so there is no drag to observe.
+            throw SystemFailure.sourceThumbnailUnstable
           } catch {
             dragFailure = error
             break
@@ -100,7 +116,7 @@ enum DesktopPlacementExecution {
     _ step: OrdinaryDesktopReturnStep, reference: DesktopSnapshot, current: DesktopSnapshot,
     snapshot: () async throws -> DesktopSnapshot, open: () async throws -> Bool,
     activate: (UInt64, String, DesktopSnapshot) throws -> Void,
-    resumeAfterActivation: (() async throws -> Void)?,
+    resumeAfterActivation: ((OrdinaryDesktopReturnStep, DesktopSnapshot) async throws -> Void)?,
     pause: () async -> Void, attempts: Int
   ) async throws -> DesktopSnapshot {
     let source = try sourceDisplay(step, in: current)
@@ -113,17 +129,18 @@ enum DesktopPlacementExecution {
     do { try activate(sibling.id, source.id, current) } catch { switchFailure = error }
     let deadline = ProcessInfo.processInfo.systemUptime + 5
     for attempt in 0..<attempts {
-      let observed = try await snapshot()
-      try requireUnchanged(reference, current: observed, step: step)
-      if observed.displays.first(where: { $0.id == source.id })?.currentSpaceID == sibling.id {
-        try Task.checkCancellation()
-        if let resumeAfterActivation {
-          if let switchFailure { throw switchFailure }
-          try await resumeAfterActivation()
-        } else {
-          _ = try await open()
+      if let observed = try await DesktopGestureReadback.acquire(snapshot) {
+        try requireUnchanged(reference, current: observed, step: step)
+        if observed.displays.first(where: { $0.id == source.id })?.currentSpaceID == sibling.id {
+          try Task.checkCancellation()
+          if let resumeAfterActivation {
+            if let switchFailure { throw switchFailure }
+            try await resumeAfterActivation(step, observed)
+          } else {
+            _ = try await open()
+          }
+          return observed
         }
-        return observed
       }
       if ProcessInfo.processInfo.systemUptime >= deadline { break }
       if attempt + 1 < attempts { await pause() }
@@ -138,19 +155,20 @@ enum DesktopPlacementExecution {
   ) async throws -> (snapshot: DesktopSnapshot, differentIndex: Bool) {
     let deadline = ProcessInfo.processInfo.systemUptime + 5
     for attempt in 0..<attempts {
-      let observed = try await snapshot()
-      do {
-        if try OrdinaryDesktopReturn.isVerified(before: before, after: observed, step: step) {
-          return (observed, false)
+      if let observed = try await DesktopGestureReadback.acquire(snapshot) {
+        do {
+          if try OrdinaryDesktopReturn.isVerified(before: before, after: observed, step: step) {
+            return (observed, false)
+          }
+        } catch {
+          guard allowDifferentIndex,
+            let index = observed.displays.first(where: { $0.id == step.targetDisplayID })?.spaces.firstIndex(where: { $0.id == step.spaceID }) else { throw error }
+          let actual = OrdinaryDesktopReturnStep(
+            spaceID: step.spaceID, stableUUID: step.stableUUID, sourceDisplayID: step.sourceDisplayID,
+            targetDisplayID: step.targetDisplayID, targetIndex: index, slot: step.slot)
+          guard try OrdinaryDesktopReturn.isVerified(before: before, after: observed, step: actual) else { throw error }
+          return (observed, true)
         }
-      } catch {
-        guard allowDifferentIndex,
-          let index = observed.displays.first(where: { $0.id == step.targetDisplayID })?.spaces.firstIndex(where: { $0.id == step.spaceID }) else { throw error }
-        let actual = OrdinaryDesktopReturnStep(
-          spaceID: step.spaceID, stableUUID: step.stableUUID, sourceDisplayID: step.sourceDisplayID,
-          targetDisplayID: step.targetDisplayID, targetIndex: index, slot: step.slot)
-        guard try OrdinaryDesktopReturn.isVerified(before: before, after: observed, step: actual) else { throw error }
-        return (observed, true)
       }
       if ProcessInfo.processInfo.systemUptime >= deadline { break }
       if attempt + 1 < attempts { await pause() }

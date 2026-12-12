@@ -88,16 +88,20 @@ public final class MacWindowSystem {
           includesWindowInventory: scope == .desktop)
       }
     }
-    throw SystemFailure.changed(
+    throw SystemFailure.snapshotReadTransient(
       String(localized: "Displays or desktops are changing. Try again when they are stable."))
   }
 
   public func move(_ move: WindowMove, expectedTopology: DesktopSnapshot) async throws {
+    _ = try await moveAndObserve(move, expectedTopology: expectedTopology)
+  }
+
+  package func moveAndObserve(_ move: WindowMove, expectedTopology: DesktopSnapshot) async throws -> DesktopSnapshot {
     guard !moving else { throw SystemFailure.unavailable(String(localized: "A move is already in progress.")) }
     moving = true
     defer { moving = false }
     guard let helperURL else { throw missingHelper() }
-    try await WindowMoveExecution.execute(
+    return try await WindowMoveExecution.execute(
       move: move, expected: expectedTopology, snapshot: snapshot,
       validate: { try self.validate(move, in: $0, expected: $1) },
       moveSpace: {
@@ -115,13 +119,13 @@ public final class MacWindowSystem {
     let missionControl = MissionControlAccessibility()
     return DesktopRecoverySession(
       snapshot: displaySnapshot,
-      open: { expected, isInitial in
+      open: { expected, requirement, isInitial in
         let extendWhile: (() -> Bool)? = allowExtraOpeningWait && isInitial ? {
           (try? missionControl.physicalDisplays(expected: expected)) != nil
         } : nil
-        return try await missionControl.open(displayCount: expected.displays.count, extendWhile: extendWhile)
+        return try await missionControl.open(expected: expected, requirement: requirement, extendWhile: extendWhile)
       },
-      requireOpen: { try await missionControl.requireOpen(displayCount: $0) },
+      requireOpen: { try await missionControl.requireOpen(expected: $0, requirement: $1) },
       close: missionControl.close,
       press: { try missionControl.pressAdd(displayID: $0, expected: $1) },
       activate: { try missionControl.activate(spaceID: $0, displayID: $1, expected: $2) },
@@ -146,7 +150,7 @@ public final class MacWindowSystem {
     let observe = includeWindows ? snapshot : displaySnapshot
     return try await DesktopAdditionExecution.execute(
       displayID: displayID, expected: expected, snapshot: observe,
-      open: { try await missionControl.open(displayCount: expected.displays.count) }, close: missionControl.close,
+      open: { try await missionControl.open(expected: expected, requirement: .create(displayID: displayID)) }, close: missionControl.close,
       press: { try missionControl.pressAdd(displayID: displayID, expected: expected) })
   }
 
@@ -162,11 +166,15 @@ public final class MacWindowSystem {
     let observe = includeWindows ? snapshot : displaySnapshot
     return try await DesktopPlacementExecution.execute(
       step: step, expected: expected, snapshot: observe,
-      open: { try await missionControl.open(displayCount: expected.displays.count) },
+      open: { try await missionControl.open(expected: expected, requirement: .move(step)) },
       close: missionControl.close,
       activate: { try missionControl.activate(spaceID: $0, displayID: $1, expected: $2) },
       drag: { request, reference in
         try await self.dragOrdinaryDesktop(request, reference: reference, missionControl: missionControl, observe: observe)
+      }, resumeAfterActivation: { request, reference in
+        _ = try await missionControl.open(expected: reference, requirement: .move(request))
+      }, requireOpen: { request, reference in
+        try await missionControl.requireOpen(expected: reference, requirement: .move(request))
       })
   }
 
@@ -190,7 +198,12 @@ public final class MacWindowSystem {
       throw missingHelper()
     }
     let reply = try await HelperProcess.run(url: helperURL, arguments: arguments)
-    guard !reply.timedOut, reply.status == 0 else {
+    if reply.timedOut || (reply.status == 1 && (arguments == ["spaces"] || arguments == ["windows"])) {
+      // These inventory commands use exit 1 only when the system returned no inventory.
+      throw SystemFailure.snapshotReadTransient(
+        String(localized: "Could not read Spaces on this version of macOS. The component failed or timed out."))
+    }
+    guard reply.status == 0 else {
       throw SystemFailure.unavailable(
         String(localized: "Could not read Spaces on this version of macOS. The component failed or timed out.")
       )

@@ -30,6 +30,23 @@ final class DesktopRecoverySessionTests: XCTestCase {
     XCTAssertEqual(ui.presses, 1)
     XCTAssertEqual(ui.drags, 1)
     XCTAssertEqual(ui.closes, 1)
+    XCTAssertEqual(ui.requirements, [.create(displayID: "external"), .move(ui.step(2))])
+  }
+
+  func testCreationReadinessIsCheckedAfterMovementInSharedSession() async throws {
+    let ui = RecoveryUI()
+    let session = ui.session()
+    _ = try await session.placeOrdinaryDesktop(ui.step(2), expected: ui.state)
+    ui.creationReady = false
+    do {
+      _ = try await session.addOrdinaryDesktop(displayID: "external", expected: ui.state)
+      XCTFail("Movement readiness must not authorize creation")
+    } catch {}
+    XCTAssertEqual(ui.requirements, [.move(ui.step(2)), .create(displayID: "external")])
+    XCTAssertEqual(ui.physicalOpens, 1)
+    XCTAssertEqual(ui.presses, 0)
+    try await session.finish()
+    XCTAssertEqual(ui.closes, 1)
   }
 
   func testUserOwnedMissionControlStaysOpenAfterVerifiedActivationReopensIt() async throws {
@@ -111,6 +128,58 @@ final class DesktopRecoverySessionTests: XCTestCase {
     XCTAssertEqual(ui.physicalOpens, 2)
     XCTAssertEqual(ui.external, [2, 3])
     XCTAssertEqual(ui.closes, 1)
+    let correction = OrdinaryDesktopReturnStep(spaceID: 2, stableUUID: nil,
+      sourceDisplayID: "external", targetDisplayID: "external", targetIndex: 0, slot: 0)
+    XCTAssertEqual(ui.requirements, [.move(ui.step(2)), .move(correction)])
+    XCTAssertEqual(ui.openingInventories.last?.displays.first(where: { $0.id == "external" })?.spaces.map(\.id), [3, 2])
+  }
+
+  func testInactiveCorrectionWaitsForFreshReadinessWithoutReopening() async throws {
+    let ui = RecoveryUI()
+    ui.wrongArrival = true
+    ui.wrongArrivalActivates = false
+    var releaseReadiness: CheckedContinuation<Void, Never>?
+    var readinessStarted: CheckedContinuation<Void, Never>?
+    ui.requireOpenWait = {
+      await withCheckedContinuation { continuation in
+        releaseReadiness = continuation
+        readinessStarted?.resume()
+      }
+    }
+    let session = ui.session()
+    let task = Task { @MainActor in
+      try await session.placeOrdinaryDesktop(ui.step(2), expected: ui.state)
+    }
+    await withCheckedContinuation { readinessStarted = $0 }
+    XCTAssertEqual(ui.drags, 1)
+    XCTAssertEqual(ui.physicalOpens, 1)
+    let correction = OrdinaryDesktopReturnStep(spaceID: 2, stableUUID: nil,
+      sourceDisplayID: "external", targetDisplayID: "external", targetIndex: 0, slot: 0)
+    XCTAssertEqual(ui.requirements, [.move(ui.step(2)), .move(correction)])
+    XCTAssertEqual(ui.requiredInventories.last?.displays.first(where: { $0.id == "external" })?.spaces.map(\.id), [3, 2])
+    releaseReadiness?.resume()
+    _ = try await task.value
+    try await session.finish()
+    XCTAssertEqual(ui.drags, 2)
+    XCTAssertEqual(ui.physicalOpens, 1)
+    XCTAssertEqual(ui.activations, 0)
+  }
+
+  func testManualCloseBeforeInactiveCorrectionDoesNotReopenOrDragAgain() async throws {
+    let ui = RecoveryUI()
+    ui.wrongArrival = true
+    ui.wrongArrivalActivates = false
+    ui.closeAfterWrongArrival = true
+    let session = ui.session()
+    do {
+      _ = try await session.placeOrdinaryDesktop(ui.step(2), expected: ui.state)
+      XCTFail("Closed Mission Control must stop the correction")
+    } catch {}
+    try await session.finish()
+    XCTAssertEqual(ui.drags, 1)
+    XCTAssertEqual(ui.physicalOpens, 1)
+    XCTAssertEqual(ui.activations, 0)
+    XCTAssertEqual(ui.requirements.count, 2)
   }
 
   func testNoOperationsAndNoopPlacementNeverOpenOrClose() async throws {
@@ -297,6 +366,10 @@ private final class RecoveryUI {
   var physicalOpens = 0
   var openCalls = 0
   var initialOpenings: [Bool] = []
+  var requirements: [MissionControlReadinessRequirement] = []
+  var openingInventories: [DesktopSnapshot] = []
+  var requiredInventories: [DesktopSnapshot] = []
+  var creationReady = true
   var closes = 0
   var drags = 0
   var presses = 0
@@ -310,10 +383,13 @@ private final class RecoveryUI {
   var activationChangesSpace = true
   var dragFails = false
   var wrongArrival = false
+  var wrongArrivalActivates = true
+  var closeAfterWrongArrival = false
   var cancelAfterDrag = false
   var closeFails = false
   var closeWait: (() async -> Void)?
   var openWait: (() async -> Void)?
+  var requireOpenWait: (() async -> Void)?
 
   init(present: Bool = false) { self.present = present }
 
@@ -334,14 +410,23 @@ private final class RecoveryUI {
   func session() -> DesktopRecoverySession {
     DesktopRecoverySession(
       snapshot: { self.reads += 1; return self.state },
-      open: { _, isInitial in
+      open: { expected, requirement, isInitial in
+        self.openingInventories.append(expected)
+        self.requirements.append(requirement)
         self.openCalls += 1
         self.initialOpenings.append(isInitial)
         await self.openWait?()
         let opened = !self.present
         if opened { self.physicalOpens += 1; self.present = true }
         return opened
-      }, requireOpen: { _ in try self.requirePresent() },
+      }, requireOpen: { expected, requirement in
+        self.requirements.append(requirement)
+        self.requiredInventories.append(expected)
+        try self.requirePresent()
+        await self.requireOpenWait?()
+        try self.requirePresent()
+        if case .create = requirement, !self.creationReady { throw SystemFailure.unavailable("Missing add control") }
+      },
       close: {
         self.closes += 1
         await self.closeWait?()
@@ -365,7 +450,9 @@ private final class RecoveryUI {
         if step.sourceDisplayID == "built-in" { self.builtIn.removeAll { $0 == step.spaceID } }
         else { self.external.removeAll { $0 == step.spaceID } }
         if self.wrongArrival && self.drags == 1 {
-          self.external.append(step.spaceID); self.externalActive = step.spaceID
+          self.external.append(step.spaceID)
+          if self.wrongArrivalActivates { self.externalActive = step.spaceID }
+          if self.closeAfterWrongArrival { self.present = false }
         } else { self.external.insert(step.spaceID, at: step.targetIndex) }
         if self.cancelAfterDrag { withUnsafeCurrentTask { $0?.cancel() } }
       }, pause: {}, attempts: 1)

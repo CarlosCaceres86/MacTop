@@ -47,6 +47,85 @@ final class DesktopAdditionTests: XCTestCase {
   }
 
   @MainActor
+  func testTransientReadAfterPressRetriesOnlyObservation() async throws {
+    let before = state(external: [2])
+    let after = state(external: [2, 3])
+    var presses = 0
+    var observations = 0
+    var pauses = 0
+    let result = try await DesktopAdditionExecution.execute(
+      displayID: "external", expected: before, snapshot: {
+        guard presses > 0 else { return before }
+        observations += 1
+        if observations == 1 { throw SystemFailure.snapshotReadTransient("Inventory unavailable") }
+        return after
+      }, open: { true }, close: {},
+      press: { presses += 1; throw SystemFailure.partial("AX reply failed") },
+      pause: { pauses += 1 }, attempts: 2)
+    XCTAssertEqual(result, after)
+    XCTAssertEqual(presses, 1)
+    XCTAssertEqual(observations, 2)
+    XCTAssertEqual(pauses, 1)
+  }
+
+  @MainActor
+  func testTransientReadAfterPressUsesExistingAttemptBudget() async {
+    let before = state(external: [2])
+    var presses = 0
+    var observations = 0
+    do {
+      _ = try await DesktopAdditionExecution.execute(
+        displayID: "external", expected: before, snapshot: {
+          guard presses > 0 else { return before }
+          observations += 1
+          throw SystemFailure.snapshotReadTransient("Inventory unavailable")
+        }, open: { true }, close: {}, press: { presses += 1 }, pause: {}, attempts: 2)
+      XCTFail("An unreadable result cannot certify an addition")
+    } catch SystemFailure.partial {} catch { XCTFail("Unexpected error: \(error)") }
+    XCTAssertEqual(presses, 1)
+    XCTAssertEqual(observations, 2)
+  }
+
+  @MainActor
+  func testFatalReadAfterPressStopsImmediately() async {
+    let before = state(external: [2])
+    var presses = 0
+    var observations = 0
+    do {
+      _ = try await DesktopAdditionExecution.execute(
+        displayID: "external", expected: before, snapshot: {
+          guard presses > 0 else { return before }
+          observations += 1
+          throw SystemFailure.unavailable("Helper is missing")
+        }, open: { true }, close: {}, press: { presses += 1 },
+        pause: { XCTFail("A fatal read must not retry") }, attempts: 3)
+      XCTFail("Missing helper must stop observation")
+    } catch SystemFailure.unavailable {} catch { XCTFail("Unexpected error: \(error)") }
+    XCTAssertEqual(presses, 1)
+    XCTAssertEqual(observations, 1)
+  }
+
+  @MainActor
+  func testPermissionLossAfterTransientReadStopsWithoutAnotherPress() async {
+    let before = state(external: [2])
+    let missingPermission = DesktopSnapshot(displays: before.displays, windows: [], hasAccessibilityPermission: false)
+    var presses = 0
+    var observations = 0
+    do {
+      _ = try await DesktopAdditionExecution.execute(
+        displayID: "external", expected: before, snapshot: {
+          guard presses > 0 else { return before }
+          observations += 1
+          if observations == 1 { throw SystemFailure.snapshotReadTransient("Inventory unavailable") }
+          return missingPermission
+        }, open: { true }, close: {}, press: { presses += 1 }, pause: {}, attempts: 3)
+      XCTFail("Missing permission must stop observation")
+    } catch MacTopCoreError.missingPermission {} catch { XCTFail("Unexpected error: \(error)") }
+    XCTAssertEqual(presses, 1)
+    XCTAssertEqual(observations, 2)
+  }
+
+  @MainActor
   func testWrongDisplayAdditionFailsAndDoesNotPressAgain() async {
     let before = state(external: [2])
     var reads = [before, before, state(external: [2], builtIn: [1, 3])]
@@ -114,12 +193,19 @@ final class DesktopAdditionTests: XCTestCase {
     let after = state(external: [2, 3])
     var reads = [before, before, before, after]
     var presses = 0
+    var transientReads = 0
     let task = Task { @MainActor in
       try await DesktopAdditionExecution.execute(
-        displayID: "external", expected: before, snapshot: { reads.removeFirst() },
+        displayID: "external", expected: before, snapshot: {
+          if presses > 0 && transientReads == 0 {
+            transientReads += 1
+            throw SystemFailure.snapshotReadTransient("Inventory unavailable")
+          }
+          return reads.removeFirst()
+        },
         open: { true }, close: {},
         press: { presses += 1; withUnsafeCurrentTask { $0?.cancel() } },
-        pause: {}, attempts: 2)
+        pause: {}, attempts: 3)
     }
     do { _ = try await task.value; XCTFail("The caller must see cancellation after readback") }
     catch { XCTAssertTrue(error is CancellationError) }

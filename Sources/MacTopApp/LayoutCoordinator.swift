@@ -22,7 +22,7 @@ final class LayoutCoordinator {
     struct Dependencies {
         var snapshot: () async throws -> DesktopSnapshot
         var displaySnapshot: () async throws -> DesktopSnapshot
-        var move: (WindowMove, DesktopSnapshot) async throws -> Void
+        var move: (WindowMove, DesktopSnapshot) async throws -> DesktopSnapshot
         var load: (ProfileTopology) throws -> LayoutProfile?
         var save: (LayoutProfile) throws -> Void
         var makeDesktopRecoverySession: (_ allowExtraOpeningWait: Bool) -> DesktopRecoverySession = { _ in .init() }
@@ -289,10 +289,21 @@ final class LayoutCoordinator {
     }
 
     private func freshWindowSnapshot(matching structure: DesktopSnapshot) async throws -> DesktopSnapshot {
+        let snapshot: DesktopSnapshot
+        do {
+            try Task.checkCancellation()
+            snapshot = try await dependencies.snapshot()
+        } catch {
+            clearDetectedConfiguration()
+            throw error
+        }
+        try validateWindowSnapshot(snapshot, matching: structure)
+        return snapshot
+    }
+
+    private func validateWindowSnapshot(_ snapshot: DesktopSnapshot, matching structure: DesktopSnapshot) throws {
         var didValidate = false
         defer { if !didValidate { clearDetectedConfiguration() } }
-        try Task.checkCancellation()
-        let snapshot = try await dependencies.snapshot()
         try Task.checkCancellation()
         guard snapshot.hasAccessibilityPermission else { throw MacTopCoreError.missingPermission }
         guard snapshot.isComplete else { throw MacTopCoreError.invalidSnapshot(String(localized: "The inventory is incomplete.")) }
@@ -301,7 +312,6 @@ final class LayoutCoordinator {
             throw CoordinatorError.configurationChanged(String(localized: "The display setup changed. Try again once the displays are stable."))
         }
         didValidate = true
-        return snapshot
     }
 
     private func loadProfile(_ topology: ProfileTopology) throws -> LayoutProfile? {
@@ -356,10 +366,10 @@ final class LayoutCoordinator {
                     try Task.checkCancellation()
                     setRestorationPhase(.placingWindows)
                     try Task.checkCancellation()
-                    try await dependencies.move(move, current)
+                    let observed = try await dependencies.move(move, current)
                     try Task.checkCancellation()
                     setRestorationPhase(.verifying)
-                    let observed = try await freshWindowSnapshot(matching: inventory)
+                    try validateWindowSnapshot(observed, matching: inventory)
                     if RestorationPlanner.isRestored(move: move, snapshot: observed) {
                         moved += 1
                     } else {

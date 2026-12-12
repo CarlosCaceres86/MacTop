@@ -1,8 +1,11 @@
 import AppKit
+import OSLog
 
 /// A visual cover only: it neither activates MacTop nor participates in restoration.
 @MainActor
 final class RestorationOverlayController {
+    private static let log = Logger(subsystem: "local.mactop.MacTop", category: "Restoration")
+    private var visibleSince: TimeInterval?
     private(set) var panels: [RestorationOverlayPanel] = []
     private var phase: LayoutCoordinator.RestorationPhase?
     private var profileName = ""
@@ -11,7 +14,10 @@ final class RestorationOverlayController {
         self.phase = phase
         self.profileName = profileName
         guard let phase else { hide(); return }
-        if panels.isEmpty { rebuildPanels() }
+        if panels.isEmpty {
+            rebuildPanels()
+            if !panels.isEmpty { visibleSince = ProcessInfo.processInfo.systemUptime }
+        }
         for panel in panels { panel.update(phase: phase, profileName: profileName) }
     }
 
@@ -19,6 +25,11 @@ final class RestorationOverlayController {
         phase = nil
         for panel in panels { panel.close() }
         panels.removeAll()
+        if let visibleSince {
+            let milliseconds = Int((ProcessInfo.processInfo.systemUptime - visibleSince) * 1000)
+            Self.log.notice("Veil visible for \(milliseconds, privacy: .public) ms")
+            self.visibleSince = nil
+        }
     }
 
     private func rebuildPanels() {

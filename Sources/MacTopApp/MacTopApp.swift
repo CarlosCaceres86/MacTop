@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         coordinator = coordinator ?? LayoutCoordinator(dependencies: .init(
             snapshot: { try await system.snapshot() },
             displaySnapshot: { try await system.displaySnapshot() },
-            move: { try await system.move($0, expectedTopology: $1) },
+            move: { try await system.moveAndObserve($0, expectedTopology: $1) },
             load: { try store.load($0) },
             save: { try store.save($0) },
             makeDesktopRecoverySession: { allowExtraOpeningWait in

@@ -9,7 +9,7 @@ enum WindowMoveExecution {
     validate: (DesktopSnapshot, DesktopSnapshot) throws -> Void,
     moveSpace: () async throws -> HelperReply,
     reposition: (WindowSnapshot, DesktopSnapshot) throws -> Void
-  ) async throws {
+  ) async throws -> DesktopSnapshot {
     let before = try await snapshot()
     try validate(before, expected)
     guard let original = before.windows.first(where: { $0.identity == move.identity }) else {
@@ -50,6 +50,7 @@ enum WindowMoveExecution {
         String(localized: "The move was partial: the window, physical display, and desktop do not match the intended destination.")
       )
     }
+    return after
   }
 
   private static func validateAfter(

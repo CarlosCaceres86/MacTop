@@ -22,8 +22,8 @@ enum DesktopAdditionExecution {
       // An AX reply is not a receipt. Observe even if AX failed or the task was cancelled.
       let deadline = ProcessInfo.processInfo.systemUptime + 5
       for attempt in 0..<attempts {
-        let observed = try await snapshot()
-        if try OrdinaryDesktopAddition.isVerified(before: expected, after: observed, displayID: displayID) {
+        if let observed = try await DesktopGestureReadback.acquire(snapshot),
+          try OrdinaryDesktopAddition.isVerified(before: expected, after: observed, displayID: displayID) {
           try Task.checkCancellation()
           if opened { try await close() }
           return observed

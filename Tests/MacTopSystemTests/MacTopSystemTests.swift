@@ -168,7 +168,7 @@ final class MacTopSystemTests: XCTestCase {
       state(space: 1, external: true), state(space: 2, external: true),
     ]
     let move = WindowMove(identity: identity, displayID: "external", spaceID: 2)
-    try await WindowMoveExecution.execute(
+    let observed = try await WindowMoveExecution.execute(
       move: move, expected: states[0],
       snapshot: {
         events.append("read")
@@ -186,6 +186,7 @@ final class MacTopSystemTests: XCTestCase {
         events.append("AX")
       })
     XCTAssertEqual(events, ["read", "move", "read", "AX", "read", "move", "read"])
+    XCTAssertEqual(observed, state(space: 2, external: true))
     XCTAssertTrue(states.isEmpty)
   }
 
@@ -196,7 +197,7 @@ final class MacTopSystemTests: XCTestCase {
       state(space: 1, external: false), state(space: 2, external: false),
       state(space: 2, external: true),
     ]
-    try await WindowMoveExecution.execute(
+    let observed = try await WindowMoveExecution.execute(
       move: WindowMove(identity: identity, displayID: "external", spaceID: 2),
       expected: states[0],
       snapshot: {
@@ -209,6 +210,7 @@ final class MacTopSystemTests: XCTestCase {
         return HelperReply(data: Data(), status: 0, timedOut: false)
       }, reposition: { _, _ in events.append("AX") })
     XCTAssertEqual(events, ["read", "move", "read", "AX", "read"])
+    XCTAssertEqual(observed, state(space: 2, external: true))
   }
 
   @MainActor
@@ -216,7 +218,7 @@ final class MacTopSystemTests: XCTestCase {
     var events: [String] = []
     let initial = state(space: 1, external: false)
     do {
-      try await WindowMoveExecution.execute(
+      _ = try await WindowMoveExecution.execute(
         move: WindowMove(identity: identity, displayID: "external", spaceID: 2),
         expected: initial,
         snapshot: {
@@ -242,7 +244,7 @@ final class MacTopSystemTests: XCTestCase {
     let initial = state(space: 1, external: false)
     let move = WindowMove(identity: identity, displayID: "external", spaceID: 2)
     let operation = Task { @MainActor in
-      try await WindowMoveExecution.execute(
+      _ = try await WindowMoveExecution.execute(
         move: move, expected: initial,
         snapshot: {
           events.append("read")
@@ -267,7 +269,7 @@ final class MacTopSystemTests: XCTestCase {
     let initial = state(space: 1, external: false)
     var reads = 0
     do {
-      try await WindowMoveExecution.execute(
+      _ = try await WindowMoveExecution.execute(
         move: WindowMove(identity: identity, displayID: "external", spaceID: 2),
         expected: initial,
         snapshot: {

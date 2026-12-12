@@ -45,6 +45,8 @@ If a desktop to be moved is active, MacTop activates another desktop on that dis
 
 On automatic reconnection with an external display, the first opening initiated by MacTop can wait up to two extra seconds for the display groups. The wait only continues while Mission Control is visible and the physical displays match. This gives macOS time to expose the controls after reconnecting and keeps the normal single-opening path fast.
 
+Each operation requires a unique Mission Control group for every physical display. A desktop move requires the source and destination thumbnail bars. Creation requires the destination’s add button. After releasing a desktop, MacTop checks the result immediately. A temporary inventory read failure uses the remaining observation attempts. A successful read must still match the expected change, and only a verified arrival at the wrong index permits a corrective drag. A failed thumbnail preparation before mouse-down has no drag to verify. For windows, the coordinator reuses the executor’s verified result and still reads a fresh inventory at the end of the restoration.
+
 The external monitor's three numbered desktops allow us to start by moving ordinary windows to existing destinations. The built-in display still needs to be inventoried. Only if it contains a full-screen app or Split View pair that forms part of the requested layout will restoration of its mode and position be tested. That result would inform agreement on an extension before implementation.
 
 ## Acceptance criteria
@@ -57,6 +59,8 @@ The external monitor's three numbered desktops allow us to start by moving ordin
 - On hardware, check the original one-monitor setup, two external monitors with the lid open, and one and two with the lid closed. Disconnect one display, reconnect in reverse order, then unplug and reconnect the whole dock. Close and reopen the lid while connected, including a sleep/wake cycle. Check the original desktop order, unsaved windows that travel with their desktops, final window destinations, and the absence of repeat moves on a second restore. Test three or more externals on a supported Mac before documenting hardware coverage.
 
 **Ten cycles and twenty correct layouts** on the target MacBook. At each end, the saved order, the external monitor's three apps when applicable, and the laptop windows must match. The same session windows retain their contents, including an unsaved test change. No app is closed or relaunched. Interruption and ambiguity tests are recorded separately and must leave work accessible and explain any partial result.
+
+For the 0.1.14 beta, run ten reconnects with the MSI and ten with the Lenovo. Count first-attempt restorations and check the original desktop UUIDs, order, and windows before using Restore Now. Compare median and slowest veil durations per monitor against the previous beta under a similar workload. Time the previous beta manually. The new beta writes veil durations and readiness failure categories to the local macOS log. Read the local entries with `/usr/bin/log show --last 1h --predicate 'subsystem == "local.mactop.MacTop" AND category == "Restoration"'`. The entries contain no display IDs, app names, or window titles.
 
 The available Mac Studio can build and run logic tests. Physical acceptance depends on the MacBook, its monitor, and its apps. Compatibility is measured against macOS 26.6.2. A macOS change requires repeating the movement test before declaring another version compatible.
 

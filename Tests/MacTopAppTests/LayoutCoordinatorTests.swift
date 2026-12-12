@@ -5,6 +5,32 @@ import MacTopCore
 
 @MainActor
 final class LayoutCoordinatorTests: XCTestCase {
+    func testUsesVerifiedMoveResultsAndStillReadsFinalInventory() async throws {
+        let rig = Rig()
+        rig.saved = [try LayoutProfile.capture(snapshot: rig.current)]
+        rig.current = Rig.snapshot(space: 2)
+        let coordinator = rig.coordinator()
+        coordinator.restoreNow()
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(rig.moves.count, 2)
+        XCTAssertEqual(rig.fullReadCount, 4, "Planning, one fresh precheck per window, and final verification")
+        XCTAssertTrue(coordinator.status.hasPrefix("Restored"))
+    }
+
+    func testTopologyChangeInReturnedMoveInventoryStopsRemainingWindows() async throws {
+        let rig = Rig()
+        rig.saved = [try LayoutProfile.capture(snapshot: rig.current)]
+        rig.current = Rig.snapshot(space: 2)
+        let coordinator = rig.coordinator()
+        rig.onMove = { rig.current = Rig.snapshot(external: true) }
+        coordinator.restoreNow()
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(rig.moves.count, 1)
+        XCTAssertEqual(rig.fullReadCount, 2)
+        XCTAssertNil(coordinator.detectedTopology)
+        XCTAssertTrue(coordinator.status.contains("display setup changed"))
+    }
+
     func testAutomaticReconnectDoesNotWaitForWindowPresentOnMultipleDesktops() async throws {
         let rig = Rig()
         let external = Rig.originalDesktops()
@@ -179,19 +205,13 @@ final class LayoutCoordinatorTests: XCTestCase {
             return WindowSnapshot(identity: window.identity, title: window.title,
                 frame: .init(x: 20, y: 20, width: 100, height: 100), spaceIDs: [1])
         })
-        let planningRead = rig.fullReadCount + 1
         rig.onMove = {
             guard rig.moves.last?.identity == attempted.identity else { return }
             rig.current = DesktopSnapshot(displays: rig.current.displays, windows: rig.current.windows.map { window in
                 guard window.identity == attempted.identity else { return window }
                 return WindowSnapshot(identity: window.identity, title: window.title,
                     frame: .init(x: 20, y: 20, width: 100, height: 100), spaceIDs: [1])
-            })
-        }
-        rig.onFullRead = {
-            // Planning, move revalidation, and failed move verification precede the final inventory.
-            guard rig.fullReadCount == planningRead + 2 else { return }
-            rig.current = DesktopSnapshot(displays: rig.current.displays, windows: rig.current.windows + [
+            } + [
                 WindowSnapshot(identity: missing.identity, title: missing.title,
                     frame: .init(x: 20, y: 20, width: 100, height: 100), spaceIDs: [1])
             ])
@@ -1841,6 +1861,7 @@ private final class Rig {
             })
             self.onMove?()
             await self.onMoveAsync?()
+            return self.current
         }, load: { topology in
             self.loads += 1
             if self.profileLoadFails { throw CocoaError(.fileReadCorruptFile) }

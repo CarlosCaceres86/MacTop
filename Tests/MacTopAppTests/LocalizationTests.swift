@@ -18,6 +18,10 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(String(localized: "Recovering desktops", bundle: spanish), "Recuperando escritorios")
         XCTAssertEqual(String(localized: "Placing windows", bundle: spanish), "Colocando ventanas")
         XCTAssertEqual(String(localized: "Verifying layout", bundle: spanish), "Comprobando la distribución")
+        XCTAssertEqual(
+            String(localized: "Mission Control is not ready: display groups are missing. Check that every display appears, then retry.", bundle: spanish),
+            "Faltan pantallas en Mission Control. Comprueba que aparecen todas y vuelve a intentarlo."
+        )
         XCTAssertEqual(String(localized: "Cancel", bundle: spanish), "Cancelar")
         XCTAssertEqual(String(localized: "Restoring window \(window) of \(total)…", bundle: spanish), "Restaurando la ventana 2 de 4…")
         XCTAssertEqual(
