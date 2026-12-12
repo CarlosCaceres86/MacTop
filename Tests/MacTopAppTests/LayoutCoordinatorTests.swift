@@ -5,6 +5,156 @@ import MacTopCore
 
 @MainActor
 final class LayoutCoordinatorTests: XCTestCase {
+    func testTerminationWaitsUntilInFlightMoveHasReturned() async throws {
+        let rig = Rig()
+        rig.saved = [try LayoutProfile.capture(snapshot: rig.current)]
+        rig.current = Rig.snapshot(space: 2)
+        let coordinator = rig.coordinator()
+        let delegate = AppDelegate(coordinator: coordinator)
+        var move: CheckedContinuation<Void, Never>?
+        rig.onMoveAsync = { await withCheckedContinuation { move = $0 } }
+        coordinator.restoreNow()
+        while move == nil && coordinator.isBusy { await Task.yield() }
+        let continuation = try XCTUnwrap(move)
+        var replied = false
+        let reply = delegate.prepareForTermination { replied = true }
+        XCTAssertEqual(reply, .terminateLater)
+        XCTAssertFalse(replied)
+        continuation.resume()
+        await coordinator.waitUntilIdle()
+        for _ in 0..<100 where !replied { await Task.yield() }
+        XCTAssertTrue(replied)
+        XCTAssertEqual(rig.moves.count, 1)
+        XCTAssertEqual(delegate.prepareForTermination { XCTFail("Already idle") }, .terminateNow)
+    }
+
+    func testInteractiveUpdateDefersAndCoalescesScreenChanges() async throws {
+        let rig = Rig()
+        rig.saved = [try LayoutProfile.capture(snapshot: rig.current)]
+        let coordinator = rig.coordinator(automatic: true)
+        coordinator.setPresentingUpdate(true)
+        rig.current = Rig.snapshot(external: true)
+        coordinator.receive(.screensChanged)
+        rig.current = Rig.snapshot(space: 2)
+        coordinator.receive(.screensChanged)
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(rig.displayReadCount, 0)
+        XCTAssertTrue(rig.moves.isEmpty)
+        coordinator.setPresentingUpdate(false)
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(rig.loads, 1)
+        XCTAssertEqual(rig.moves.count, 2)
+    }
+
+    func testPointerDefersAutomaticDesktopsBeforeShowingVeilAndPreservesPositions() async throws {
+        let rig = Rig()
+        rig.saved = [try LayoutProfile.capture(snapshot: Rig.originalDesktops())]
+        rig.current = Rig.originalDesktops(migrated: true)
+        let coordinator = rig.coordinator(automatic: true)
+        var samples = 0
+        rig.pointerBusy = {
+            XCTAssertNil(coordinator.activity)
+            XCTAssertEqual(rig.sessionCount, 0)
+            samples += 1
+            return samples < 3
+        }
+        var positions: [Int] = []
+        rig.onPlace = {
+            guard case let .move(source, target, same, _, position, count) = coordinator.activity else {
+                return XCTFail("Missing desktop activity")
+            }
+            XCTAssertTrue(source)
+            XCTAssertFalse(target || same)
+            XCTAssertEqual(count, 3)
+            positions.append(position)
+        }
+        coordinator.start()
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(samples, 3)
+        XCTAssertEqual(positions, [1, 2, 3])
+        XCTAssertNil(coordinator.activity)
+        XCTAssertNil(coordinator.retry)
+    }
+
+    func testBusyPointerTimesOutBeforeWindowMovesAndRetryBypassesGate() async throws {
+        let rig = Rig()
+        rig.saved = [try LayoutProfile.capture(snapshot: rig.current)]
+        rig.current = Rig.snapshot(space: 2)
+        rig.pointerBusy = { true }
+        let coordinator = rig.coordinator(automatic: true)
+        coordinator.start()
+        await coordinator.waitUntilIdle()
+        XCTAssertTrue(rig.moves.isEmpty)
+        XCTAssertNil(coordinator.activity)
+        let failure = try XCTUnwrap(coordinator.retry)
+        coordinator.retryRestoration(failure)
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(rig.moves.count, 2)
+        XCTAssertNil(coordinator.retry)
+        coordinator.retryRestoration(failure)
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(rig.loads, 2)
+    }
+
+    func testPointerWaitRefreshesWindowsAndCanBeCancelled() async throws {
+        for cancel in [true, false] {
+            let rig = Rig()
+            let saved = rig.current
+            rig.saved = [try LayoutProfile.capture(snapshot: saved)]
+            rig.current = Rig.snapshot(space: 2)
+            let coordinator = rig.coordinator(automatic: true)
+            rig.pointerBusy = {
+                rig.pointerBusy = { false }
+                if cancel { coordinator.receive(.locked) } else { rig.current = saved }
+                return true
+            }
+            coordinator.start()
+            await coordinator.waitUntilIdle()
+            XCTAssertTrue(rig.moves.isEmpty)
+            XCTAssertNil(coordinator.retry)
+            XCTAssertNil(coordinator.activity)
+        }
+    }
+
+    func testRetryRevalidatesTopologyAndCaptureBeforeClearingUncertainGestureBlock() async throws {
+        for replaceProfile in [false, true] {
+            let rig = Rig()
+            let saved = Rig.originalDesktops()
+            rig.saved = [try LayoutProfile.capture(snapshot: saved), try LayoutProfile.capture(snapshot: rig.current)]
+            rig.current = Rig.originalDesktops(migrated: true)
+            rig.placeFailureAt = 1
+            let coordinator = rig.coordinator(automatic: true)
+            coordinator.start()
+            await coordinator.waitUntilIdle()
+            let failure = try XCTUnwrap(coordinator.retry)
+            if replaceProfile {
+                let old = rig.saved[0]
+                rig.saved[0] = LayoutProfile(capturedAt: old.capturedAt.addingTimeInterval(1),
+                    topology: old.topology, displays: old.displays, windows: old.windows)
+            } else {
+                rig.current = Rig.snapshot(space: 2)
+            }
+            coordinator.retryRestoration(failure)
+            await coordinator.waitUntilIdle()
+            XCTAssertEqual(rig.placements.count, 1)
+            XCTAssertTrue(rig.moves.isEmpty)
+            XCTAssertNil(coordinator.retry)
+        }
+    }
+
+    func testMissingAppsAndAbsentProfilesDoNotOfferRetry() async throws {
+        let rig = Rig()
+        let coordinator = rig.coordinator()
+        coordinator.restoreNow()
+        await coordinator.waitUntilIdle()
+        XCTAssertNil(coordinator.retry)
+        rig.saved = [try LayoutProfile.capture(snapshot: rig.current)]
+        rig.current = DesktopSnapshot(displays: rig.current.displays, windows: [])
+        coordinator.restoreNow()
+        await coordinator.waitUntilIdle()
+        XCTAssertNil(coordinator.retry)
+    }
+
     func testUsesVerifiedMoveResultsAndStillReadsFinalInventory() async throws {
         let rig = Rig()
         rig.saved = [try LayoutProfile.capture(snapshot: rig.current)]
@@ -1825,6 +1975,7 @@ private final class Rig {
     var finishFails = false
     var onFinishAsync: (() async -> Void)?
     var canConfirmPhysicalDisplays = true
+    var pointerBusy: () -> Bool = { false }
     var pauseDurations: [Duration] = []
     var pauseCount: Int { pauseDurations.count }
 
@@ -1936,7 +2087,7 @@ private final class Rig {
                         $0.id == expected.id && $0.isBuiltIn == expected.isBuiltIn && $0.frame == expected.frame
                     }
                 }
-        }), automaticEnabled: automatic)
+        }, pointerIsBusy: { self.pointerBusy() }), automaticEnabled: automatic)
     }
 
     static func snapshot(external: Bool = false, space: UInt64 = 1) -> DesktopSnapshot {

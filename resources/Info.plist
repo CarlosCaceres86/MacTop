@@ -8,10 +8,16 @@
     <key>CFBundleDisplayName</key><string>MacTop</string>
     <key>CFBundleIconFile</key><string>MacTop.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.14</string>
-    <key>CFBundleVersion</key><string>15</string>
+    <key>CFBundleShortVersionString</key><string>0.1.15</string>
+    <key>CFBundleVersion</key><string>16</string>
     <key>LSMinimumSystemVersion</key><string>26.4</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAccessibilityUsageDescription</key><string>MacTop uses Accessibility to return open windows to their saved desktops.</string>
+    <key>SUFeedURL</key><string>https://raw.githubusercontent.com/CarlosCaceres86/MacTop/main/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>VfJJ5ZkZ/oI09N/RrabFZ25tqcIa+ei01+c4XTNSy5c=</string>
+    <key>SUEnableAutomaticChecks</key><false/>
+    <key>SUEnableSystemProfiling</key><false/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SURequireSignedFeed</key><true/>
 </dict></plist>

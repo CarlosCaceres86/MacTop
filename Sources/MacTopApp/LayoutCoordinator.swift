@@ -7,7 +7,16 @@ final class LayoutCoordinator {
     enum Event { case screensChanged, willSleep, didWake, locked, unlocked }
     enum RestorationPhase: Equatable { case recoveringDesktops, placingWindows, verifying }
     static let missingExternalProfile = String(localized: "This display setup has no saved profile yet.")
-    private enum Request { case inspect, save(external: Bool, expectedTopology: ProfileTopology?), restore(automatic: Bool, screenChange: Bool = false) }
+    struct Retry: Equatable {
+        let id = UUID()
+        let topology: ProfileTopology
+        let capturedAt: Date
+    }
+
+    private enum Request {
+        case inspect, save(external: Bool, expectedTopology: ProfileTopology?)
+        case restore(automatic: Bool, screenChange: Bool = false, retry: Retry? = nil)
+    }
 
     struct DesktopRecoverySession {
         var addOrdinaryDesktop: (String, DesktopSnapshot) async throws -> DesktopSnapshot = { _, _ in
@@ -30,6 +39,7 @@ final class LayoutCoordinator {
         var saveDesktopRegistry: (ExternalDesktopRegistry, LayoutProfile) throws -> Void = { _, _ in }
         var pause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
         var physicalDisplaysMatch: (DesktopSnapshot) -> Bool = { _ in false }
+        var pointerIsBusy: () -> Bool = { false }
     }
 
     private let dependencies: Dependencies
@@ -39,6 +49,7 @@ final class LayoutCoordinator {
     private var sleeping = false
     private var locked = false
     private var stopped = false
+    private(set) var presentingUpdate = false
     private var lastTopology: ProfileTopology?
     private var pendingRestore = false
     private var environmentChangedDuringRequest = false
@@ -50,6 +61,8 @@ final class LayoutCoordinator {
     private(set) var status = String(localized: "Ready to save a layout")
     private(set) var details: [String] = []
     private(set) var restorationPhase: RestorationPhase?
+    private(set) var activity: RestorationActivity?
+    private(set) var retry: Retry?
     private(set) var detectedTopology: ProfileTopology?
     private(set) var detectedDesktopCount: Int?
     private(set) var lastRestorationResult: (summary: String, details: [String], showsInMenu: Bool, topology: ProfileTopology?)?
@@ -94,6 +107,19 @@ final class LayoutCoordinator {
         enqueue(.save(external: external, expectedTopology: expectedTopology))
     }
     func restoreNow() { enqueue(.restore(automatic: false)) }
+
+    func retryRestoration(_ failure: Retry) {
+        guard !isBusy, !presentingUpdate, retry == failure else { return }
+        enqueue(.restore(automatic: false, retry: failure))
+    }
+
+    func setPresentingUpdate(_ presented: Bool) {
+        guard presentingUpdate != presented else { return }
+        presentingUpdate = presented
+        if presented { retry = nil }
+        else { runNext() }
+        onChange?()
+    }
 
     func setAutomatic(_ enabled: Bool) {
         automaticEnabled = enabled
@@ -151,7 +177,7 @@ final class LayoutCoordinator {
     }
 
     private func runNext() {
-        guard task == nil, let request = requested, !stopped, !sleeping, !locked else { return }
+        guard task == nil, let request = requested, !stopped, !sleeping, !locked, !presentingUpdate else { return }
         requested = nil
         isBusy = true
         environmentChangedDuringRequest = false
@@ -200,8 +226,8 @@ final class LayoutCoordinator {
                     self.pendingRestore = !captured.isComplete
                     let name = self.detectedProfileName ?? "MacBook"
                     self.publish(String(localized: "Layout saved · \(name) · \(captured.pending.count) pending"))
-                case .restore(let automatic, let screenChange):
-                    try await self.restore(automatic: automatic, screenChange: screenChange)
+                case .restore(let automatic, let screenChange, let retry):
+                    try await self.restore(automatic: automatic, screenChange: screenChange, retry: retry)
                 }
             } catch is CancellationError {
                 self.pendingRestore = true
@@ -321,9 +347,10 @@ final class LayoutCoordinator {
         return profile
     }
 
-    private func restore(automatic: Bool, screenChange: Bool) async throws {
+    private func restore(automatic: Bool, screenChange: Bool, retry expected: Retry?) async throws {
         let initial = try await stableSnapshot()
         let topology = try initial.topology()
+        if let expected, topology != expected.topology { throw CancellationError() }
         guard !automatic || pendingRestore || lastTopology != topology else {
             publish(String(localized: "Display setup unchanged"))
             return
@@ -337,6 +364,7 @@ final class LayoutCoordinator {
             publish(summary)
             return
         }
+        if let expected, profile.capturedAt != expected.capturedAt { throw CancellationError() }
         if blockedDesktopProfiles[topology] == profile.capturedAt {
             if automatic {
                 pendingRestore = true
@@ -349,8 +377,14 @@ final class LayoutCoordinator {
         }
         reconnectDisplays = reconnecting ? initial : nil
         defer { reconnectDisplays = nil }
-        let recovery = try await recoverDesktops(profile: profile, snapshot: initial)
-        if restorationPhase != nil { setRestorationPhase(.verifying) }
+        var failed = true
+        defer {
+            if failed, !Task.isCancelled, !environmentChangedDuringRequest {
+                retry = Retry(topology: topology, capturedAt: profile.capturedAt)
+            }
+        }
+        let recovery = try await recoverDesktops(profile: profile, snapshot: initial, automatic: automatic)
+        if restorationPhase != nil { setRestorationPhase(.verifying, activity: .verify) }
         let inventory = try await freshWindowSnapshot(matching: recovery.snapshot)
         let plan = RestorationPlanner.plan(profile: profile, snapshot: inventory)
         var failures: [String] = []
@@ -359,12 +393,18 @@ final class LayoutCoordinator {
         func placeWindows(_ moves: [WindowMove]) async throws {
             for (index, move) in moves.enumerated() where considered.insert(move.identity).inserted {
                 try Task.checkCancellation()
-                let current = try await freshWindowSnapshot(matching: inventory)
+                var current = try await freshWindowSnapshot(matching: inventory)
                 if RestorationPlanner.isRestored(move: move, snapshot: current) { continue }
+                if automatic, restorationPhase == nil, try await waitForPointer() {
+                    current = try await freshWindowSnapshot(matching: inventory)
+                    if RestorationPlanner.isRestored(move: move, snapshot: current) { continue }
+                }
                 publish(String(localized: "Restoring window \(index + 1) of \(moves.count)…"))
                 do {
                     try Task.checkCancellation()
-                    setRestorationPhase(.placingWindows)
+                    setRestorationPhase(.placingWindows, activity: .windows(
+                        builtIn: current.displays.first { $0.id == move.displayID }?.isBuiltIn == true,
+                        display: displayName(move.displayID, in: current.displays)))
                     try Task.checkCancellation()
                     let observed = try await dependencies.move(move, current)
                     try Task.checkCancellation()
@@ -382,7 +422,7 @@ final class LayoutCoordinator {
         }
         try await placeWindows(plan.moves)
         try Task.checkCancellation()
-        if restorationPhase != nil { setRestorationPhase(.verifying) }
+        if restorationPhase != nil { setRestorationPhase(.verifying, activity: .verify) }
         var final = try await freshWindowSnapshot(matching: inventory)
         var remaining = RestorationPlanner.plan(profile: profile, snapshot: final)
         if reconnecting && !plan.pending.isEmpty {
@@ -411,6 +451,7 @@ final class LayoutCoordinator {
         var diagnostics = remaining.issues + remaining.pending.map { "\($0.identity.diagnosticLabel): \($0.reason.message)" }
         diagnostics += remaining.moves.map { String(localized: "\($0.identity.diagnosticLabel): The window is still outside its destination.") }
         diagnostics += failures
+        failed = !failures.isEmpty || !remaining.moves.isEmpty
         pendingRestore = !remaining.isComplete || !failures.isEmpty
         diagnostics += recovery.notes
         let extras = try OrdinaryDesktopReturn.extraDesktopCount(profile: profile, snapshot: final)
@@ -438,7 +479,18 @@ final class LayoutCoordinator {
         publish(summary, details: diagnostics)
     }
 
-    private func recoverDesktops(profile: LayoutProfile, snapshot: DesktopSnapshot) async throws -> (snapshot: DesktopSnapshot, created: Int, returned: Int, notes: [String]) {
+    private func waitForPointer() async throws -> Bool {
+        guard dependencies.pointerIsBusy() else { return false }
+        publish(String(localized: "Waiting for mouse activity to stop…"))
+        for _ in 0..<120 {
+            try await dependencies.pause(.milliseconds(100))
+            try Task.checkCancellation()
+            if !dependencies.pointerIsBusy() { return true }
+        }
+        throw CoordinatorError.message(String(localized: "Mouse still in use. Choose Restore Now when ready."))
+    }
+
+    private func recoverDesktops(profile: LayoutProfile, snapshot: DesktopSnapshot, automatic: Bool) async throws -> (snapshot: DesktopSnapshot, created: Int, returned: Int, notes: [String]) {
         var current = snapshot
         var registries = try profile.topology.displayRoles.map { role in
             try dependencies.loadDesktopRegistry(profile, role) ?? ExternalDesktopRegistry(profile: profile, role: role)
@@ -455,6 +507,16 @@ final class LayoutCoordinator {
             for _ in 0...(slots * 3 + profile.displays.count) {
                 try Task.checkCancellation()
                 let step = try OrdinaryDesktopReturn.nextStep(profile: profile, snapshot: current, registries: registries, sessionID: desktopSessionID)
+                if automatic, session == nil, step != .ready, try await waitForPointer() {
+                    let refreshed = try await dependencies.displaySnapshot()
+                    try Task.checkCancellation()
+                    guard refreshed.hasAccessibilityPermission, refreshed.isComplete,
+                          refreshed.hasSameDisplayStructure(as: current) else {
+                        invalidateEnvironment()
+                        throw CoordinatorError.configurationChanged(String(localized: "The display setup changed. Try again once the displays are stable."))
+                    }
+                    current = refreshed
+                }
                 let observed: DesktopSnapshot
                 switch step {
                 case .ready:
@@ -472,7 +534,12 @@ final class LayoutCoordinator {
                     let activeSession = session ?? dependencies.makeDesktopRecoverySession(allowExtraOpeningWait)
                     session = activeSession
                     try Task.checkCancellation()
-                    setRestorationPhase(.recoveringDesktops)
+                    let target = current.displays.first { $0.id == move.targetDisplayID }
+                    let savedCount = profile.displays.first { current.display(for: $0.role)?.id == move.targetDisplayID }?.spaces.count
+                    setRestorationPhase(.recoveringDesktops, activity: .move(
+                        sourceBuiltIn: current.displays.first { $0.id == move.sourceDisplayID }?.isBuiltIn == true,
+                        targetBuiltIn: target?.isBuiltIn == true, sameDisplay: move.sourceDisplayID == move.targetDisplayID,
+                        display: name, position: move.targetIndex + 1, count: max(savedCount ?? 0, move.targetIndex + 1)))
                     try Task.checkCancellation()
                     gestureStarted = true
                     observed = try await activeSession.placeOrdinaryDesktop(move, current)
@@ -489,7 +556,8 @@ final class LayoutCoordinator {
                     let activeSession = session ?? dependencies.makeDesktopRecoverySession(allowExtraOpeningWait)
                     session = activeSession
                     try Task.checkCancellation()
-                    setRestorationPhase(.recoveringDesktops)
+                    setRestorationPhase(.recoveringDesktops, activity: .create(
+                        builtIn: current.displays.first { $0.id == displayID }?.isBuiltIn == true, display: name))
                     try Task.checkCancellation()
                     gestureStarted = true
                     observed = try await activeSession.addOrdinaryDesktop(displayID, current)
@@ -537,6 +605,7 @@ final class LayoutCoordinator {
     }
 
     private func cancelCurrent() {
+        retry = nil
         task?.cancel()
         setRestorationPhase(nil)
     }
@@ -554,10 +623,12 @@ final class LayoutCoordinator {
         setRestorationPhase(nil)
     }
 
-    private func setRestorationPhase(_ phase: RestorationPhase?) {
+    private func setRestorationPhase(_ phase: RestorationPhase?, activity next: RestorationActivity? = nil) {
         // Cancelled work may still finish cleanup, but must never show the veil again.
         guard phase == nil || (!Task.isCancelled && !stopped && !sleeping && !locked) else { return }
-        guard restorationPhase != phase else { return }
+        let visible = phase == nil ? nil : next ?? activity
+        guard restorationPhase != phase || activity != visible else { return }
+        activity = visible
         restorationPhase = phase
         onChange?()
     }

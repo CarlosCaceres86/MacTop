@@ -51,6 +51,14 @@ The external monitor's three numbered desktops allow us to start by moving ordin
 
 ## Acceptance criteria
 
+### Restoration feedback and updates in 0.1.15
+
+The coordinator publishes the destination and current action independently of its internal verification phases. Every display renders the same activity. The overlay never accepts input, takes focus, or delays a move. Before the first automatic change, a busy pointer defers work until 350 ms of inactivity. A wait triggers fresh validation. The retry banner expires after ten seconds. A new request invalidates the retry, and the coordinator checks the display configuration and saved capture date again before acting.
+
+Login launch uses the status of the main app’s macOS login item. The GitHub ZIP and Homebrew cask share a binary, so in-app update checks and installation are opt-in. Scheduled offers appear in the menu. During an interactive update check, the coordinator queues the latest display change. Termination waits for in-flight restoration cleanup.
+
+On the MacBook, verify the veil on all displays with motion enabled and reduced, a sustained drag at reconnect, a retry after changing monitors, and login with and without automatic restoration. Compare desktop identity and order after each run.
+
 ### Multi-monitor test build
 
 - A profile follows the set of active external display UUIDs and the presence of the built-in display. Display order and the choice of main display do not change the lookup. The same combination can have a different profile with the lid closed.

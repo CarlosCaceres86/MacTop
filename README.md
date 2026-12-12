@@ -51,7 +51,7 @@ brew upgrade --cask mactop-desk
 
 ### Manual download
 
-**[Download MacTop 0.1.14 Beta 1](https://github.com/CarlosCaceres86/MacTop/releases/download/v0.1.14-beta.1/MacTop-0.1.14-universal.zip)** for Apple silicon and Intel Macs. Unzip the download and move `MacTop.app` to **Applications**.
+**[Download MacTop 0.1.15 Beta 1](https://github.com/CarlosCaceres86/MacTop/releases/download/v0.1.15-beta.1/MacTop-0.1.15-universal.zip)** for Apple silicon and Intel Macs. Unzip the download and move `MacTop.app` to **Applications**.
 
 After installing, open MacTop from **Applications**. MacTop appears in the menu bar. Grant **Accessibility** permission when prompted so it can move windows and use Mission Control.
 
@@ -75,11 +75,21 @@ Open `dist/MacTop.app` or copy it to **Applications**. The local build includes 
 2. **Save a profile for each display setup.** Connect your monitors, arrange the desktops, and choose **Save Layout for [display names]…**. Save a layout with the lid open and another with it closed if you use both setups. Existing single-monitor profiles load automatically for their original setup.
 3. **Turn on Automatic Restoration.** You can first try **Restore Now**. With automatic restoration enabled, try the sequence home → MacBook → office → MacBook → home.
 
-When changes are needed, an overlay appears during restoration and disappears when it finishes. MacTop returns desktops in one Mission Control session when possible, creates missing destinations, and keeps any extra desktops. If macOS interrupts a move that MacTop cannot confirm, the menu tells you when to use **Restore Now**.
+When changes are needed, an overlay appears on each display. The highlighted position is the desktop’s destination on the named monitor. MacTop respects **Reduce motion** and dismisses the overlay as soon as restoration finishes. It returns desktops in one Mission Control session when possible, creates missing destinations, and keeps extra desktops.
+
+Automatic restoration waits briefly while you use the mouse or trackpad. If the pointer stays busy for about 12 seconds, MacTop leaves the layout pending. Choose **Restore Now** when ready. If a move fails, a brief **Retry** banner lets you retry the same saved layout. Closing an app can leave its windows pending without triggering a banner.
+
+### Preferences in 0.1.15
+
+Open **More Options → Open at Login** to launch MacTop when you sign in. Approve the login item in System Settings if prompted. **Automatic Restoration** is a separate setting.
+
+For manual ZIP installations, choose **More Options → Check for Updates…** or turn on **Automatically Check for Updates**. You can also enable **Automatically Install Updates**. Both settings start off. With Homebrew, leave them off and use the Homebrew upgrade command above. Builds through 0.1.14 need one manual upgrade to gain the updater.
 
 ## Privacy and permissions
 
-MacTop runs locally, without an account or telemetry. It stores profiles in `~/Library/Application Support/MacTop`. They include app, window, monitor, and desktop identifiers, as well as positions. The current capture leaves window titles empty and does not save the contents of your documents.
+MacTop restores layouts locally, without an account or telemetry. It stores profiles in `~/Library/Application Support/MacTop`. They include app, window, monitor, and desktop identifiers, as well as positions. The current capture leaves window titles empty and does not save the contents of your documents.
+
+When you request an update check or enable automatic checks, [Sparkle](https://sparkle-project.org/) contacts GitHub for the signed update feed and downloads releases from GitHub. System profiling is disabled. Layouts and window data stay on your Mac.
 
 Accessibility allows MacTop to move windows from other apps and operate Mission Control. MacTop also uses private macOS interfaces to identify desktops and verify moves. A macOS update may affect restoration.
 

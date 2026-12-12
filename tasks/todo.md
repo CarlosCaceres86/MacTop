@@ -4,7 +4,7 @@ The [MVP plan](plan.md) defines the scope. The first 0.1.0 test on the MacBook f
 
 ### Release packaging
 
-MacTop's code is MIT licensed. The bundle includes that license and the four third-party notices. Before signing, the script removes the debug map containing build paths from the Swift executable.
+MacTop's code is MIT licensed. The bundle includes that license and the third-party notices, including Sparkle. Before signing, the script removes the debug map containing build paths from the Swift executable.
 
 The original `v0.1.8-beta.1` ZIP retains local build paths. Starting with 0.1.9, the Swift executable is stripped before signing.
 
@@ -26,6 +26,22 @@ ditto -c -k --sequesterRsrc --keepParent dist/MacTop.app dist/MacTop-universal-n
 ```
 
 Check the ZIP on the MacBook with Accessibility enabled, including reconnecting a monitor with multiple desktops. [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+### Publishing a signed update from 0.1.15 onward
+
+The universal ZIP and the Homebrew cask use the same build. Increment both bundle versions. Preserve the final ZIP bytes after notarization and stapling. Sparkle signs those exact bytes and the XML feed with the private Ed25519 key held under the `local.mactop.MacTop` signing account in the release Mac’s login Keychain. Only the matching public key belongs in the app. A fork that ships its own updates needs its own key pair, signing account, feed URL and release URL.
+
+Run the following command against the final archive, using its release tag. The script checks the embedded ticket, verifies the build and download information and validates both signatures. Publish the exact asset on GitHub, verify its checksum, then publish the generated `appcast.xml` on `main`. Editing the XML after signing invalidates it. Update the Homebrew cask with the same archive checksum.
+
+```sh
+./scripts/generate-appcast.sh dist/MacTop-0.1.15-universal.zip v0.1.15-beta.1
+```
+
+### 0.1.15 Beta 1 (16)
+
+The [universal ZIP](https://github.com/CarlosCaceres86/MacTop/releases/download/v0.1.15-beta.1/MacTop-0.1.15-universal.zip) is signed with Developer ID and notarized. The app, helper and Sparkle framework include arm64 and x86_64. SHA-256 `dd433e5f42844c328fe47cede21d22173484f805f878874398a4b8c3e7b9b818`.
+
+All 246 automated tests passed on the Mac Studio. An isolated app using the bundled Sparkle framework exercised opt-in checks and automatic installation preferences. A local server provided a signed feed to a simulated older build. Sparkle identified build 16 and rejected a modified copy of the feed. A live upgrade from an earlier Sparkle-enabled release, login launch, and the [physical reconnection checks](plan.md#acceptance-criteria) still need hardware verification.
 
 ### 0.1.14 Beta 1 (15)
 

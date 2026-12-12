@@ -214,3 +214,20 @@
 "ordinary" = "normal";
 "unknown" = "desconocido";
 "“+” was clicked, but a single new desktop on the target display could not be verified. The click will not be repeated." = "Se ha hecho clic en «+», pero no se ha podido verificar que haya un único escritorio nuevo en la pantalla de destino. No se repetirá el clic.";
+
+/* Restoration feedback and preferences */
+"%@ · Position %lld" = "%@ · Posición %lld";
+"%@ · Creating a desktop" = "%@ · Creando un escritorio";
+"Waiting for mouse activity to stop…" = "Esperando a que dejes de usar el ratón…";
+"Mouse still in use. Choose Restore Now when ready." = "El ratón sigue en uso. Elige «Restaurar ahora» cuando termines.";
+"Couldn’t restore the layout" = "No se ha podido restaurar la distribución";
+"Try again when your displays and desktops are ready." = "Vuelve a intentarlo cuando las pantallas y los escritorios estén listos.";
+"Retry" = "Reintentar";
+"Dismiss" = "Cerrar";
+"Open at Login" = "Abrir al iniciar sesión";
+"Approve Open at Login…" = "Autorizar la apertura al iniciar sesión…";
+"Couldn’t change Open at Login" = "No se ha podido cambiar la apertura al iniciar sesión";
+"Update Available…" = "Actualización disponible…";
+"Check for Updates…" = "Buscar actualizaciones…";
+"Automatically Check for Updates" = "Buscar actualizaciones automáticamente";
+"Automatically Install Updates" = "Instalar actualizaciones automáticamente";

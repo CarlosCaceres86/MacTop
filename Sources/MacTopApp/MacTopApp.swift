@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import MacTopCore
 import MacTopSystem
+import ServiceManagement
 
 @main
 enum MacTopApp {
@@ -31,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var menuIsOpen = false
     private var coordinator: LayoutCoordinator!
     private let overlay = RestorationOverlayController()
+    private let notice = RestorationNotice()
+    private var displayedFailure: LayoutCoordinator.Retry?
+    private let updates = UpdateController()
+    private lazy var loginItem = command(String(localized: "Open at Login"), #selector(toggleLogin))
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private let automaticKey = "automaticRestorationEnabled"
     private var awaitingAccessibility = false
@@ -63,11 +68,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             loadDesktopRegistry: { try store.loadDesktopRegistry(profile: $0, role: $1) },
             saveDesktopRegistry: { try store.saveDesktopRegistry($0, profile: $1) },
-            physicalDisplaysMatch: system.physicalDisplaysMatch
+            physicalDisplaysMatch: system.physicalDisplaysMatch,
+            pointerIsBusy: PointerActivity.isBusy
         ), automaticEnabled: UserDefaults.standard.bool(forKey: automaticKey))
         coordinator.onChange = { [weak self] in
             guard let self else { return }
-            self.overlay.update(phase: self.coordinator.restorationPhase, profileName: self.profileName)
+            self.overlay.update(phase: self.coordinator.restorationPhase, profileName: self.profileName, activity: self.coordinator.activity)
+            self.updateFailureNotice()
             if self.menuIsOpen { self.updateMenuItems() }
         }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -75,6 +82,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if item.button?.image == nil { item.button?.title = "MacTop" }
         item.button?.toolTip = String(localized: "MacTop · Window layouts")
         configureMenu()
+        updates.isBusy = { [weak self] in
+            guard let self else { return true }
+            return self.coordinator.isBusy || self.coordinator.presentingUpdate
+        }
+        updates.onPresentationChange = { [weak self] in self?.coordinator.setPresentingUpdate($0) }
+        updates.configure(menu: statusMenu, options: optionsMenu)
         item.menu = statusMenu
 
         awaitingAccessibility = !hasAccessibility()
@@ -90,6 +103,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             startMonitoringDisplays()
         }
+    }
+
+    private func updateFailureNotice() {
+        let failure = coordinator.isBusy ? nil : coordinator.retry
+        guard failure != displayedFailure else { return }
+        displayedFailure = failure
+        guard let failure else { notice.dismiss(); return }
+        notice.show { [weak self] in self?.coordinator.retryRestoration(failure) }
     }
 
     private func checkForAccessibilityGrant() {
@@ -124,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         messageItem.isEnabled = false
         optionsMenu.autoenablesItems = false
         optionsMenu.items = [
+            loginItem, .separator(),
             command(String(localized: "Open Profiles Folder"), #selector(openProfiles), symbol: "folder"),
             .separator(), command(String(localized: "About MacTop…"), #selector(about), symbol: "info.circle")
         ]
@@ -151,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateMenuItems() {
         let needsAccess = awaitingAccessibility || !hasAccessibility()
-        let busy = coordinator.isBusy
+        let busy = coordinator.isBusy || coordinator.presentingUpdate
         if profileItem.title != profileName {
             profileItem.title = profileName
             profileItem.attributedTitle = NSAttributedString(string: profileName, attributes: [
@@ -190,6 +212,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         automaticItem.isEnabled = !needsAccess || coordinator.automaticEnabled
         automaticItem.state = coordinator.automaticEnabled ? .on : .off
         for entry in optionsMenu.items where !entry.isSeparatorItem { entry.isEnabled = !busy }
+        updates.refresh()
+        let login = SMAppService.mainApp.status
+        loginItem.state = login == .enabled ? .on : .off
+        loginItem.title = login == .requiresApproval
+            ? String(localized: "Approve Open at Login…") : String(localized: "Open at Login")
     }
 
     private static func messageView(status: String, note: String?) -> NSView {
@@ -264,6 +291,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         coordinator.setAutomatic(enabled)
     }
 
+    @objc private func toggleLogin() {
+        guard !coordinator.isBusy else { return }
+        let service = SMAppService.mainApp
+        do {
+            switch service.status {
+            case .enabled: try service.unregister()
+            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
+            default:
+                try service.register()
+                if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            }
+        } catch {
+            alert(title: String(localized: "Couldn’t change Open at Login"), message: error.localizedDescription)
+        }
+        updateMenuItems()
+    }
+
     @objc private func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
            NSWorkspace.shared.open(url) { return }
@@ -318,15 +362,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit() {
+        NSApplication.shared.terminate(nil)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        prepareForTermination { sender.reply(toApplicationShouldTerminate: true) }
+    }
+
+    func prepareForTermination(reply: @escaping () -> Void) -> NSApplication.TerminateReply {
+        notice.dismiss()
         overlay.hide()
         coordinator.stop()
+        guard coordinator.isBusy else { return .terminateNow }
         Task {
             await coordinator.waitUntilIdle()
-            NSApplication.shared.terminate(nil)
+            reply()
         }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        notice.dismiss()
         overlay.hide()
         coordinator.stop()
         for (center, observer) in observers { center.removeObserver(observer) }

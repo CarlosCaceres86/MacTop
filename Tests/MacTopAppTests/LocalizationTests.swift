@@ -23,6 +23,10 @@ final class LocalizationTests: XCTestCase {
             "Faltan pantallas en Mission Control. Comprueba que aparecen todas y vuelve a intentarlo."
         )
         XCTAssertEqual(String(localized: "Cancel", bundle: spanish), "Cancelar")
+        XCTAssertEqual(String(localized: "\(display) · Position \(window)", bundle: spanish), "Studio Display · Posición 2")
+        XCTAssertEqual(String(localized: "Open at Login", bundle: spanish), "Abrir al iniciar sesión")
+        XCTAssertEqual(String(localized: "Retry", bundle: spanish), "Reintentar")
+        XCTAssertEqual(String(localized: "Automatically Check for Updates", bundle: spanish), "Buscar actualizaciones automáticamente")
         XCTAssertEqual(String(localized: "Restoring window \(window) of \(total)…", bundle: spanish), "Restaurando la ventana 2 de 4…")
         XCTAssertEqual(
             spanish.localizedString(forKey: "NSAccessibilityUsageDescription", value: nil, table: "InfoPlist"),
