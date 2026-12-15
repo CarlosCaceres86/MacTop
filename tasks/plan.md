@@ -47,6 +47,10 @@ On automatic reconnection with an external display, the first opening initiated 
 
 Each operation requires a unique Mission Control group for every physical display. A desktop move requires the source and destination thumbnail bars. Creation requires the destination’s add button. After releasing a desktop, MacTop checks the result immediately. A temporary inventory read failure uses the remaining observation attempts. A successful read must still match the expected change, and only a verified arrival at the wrong index permits a corrective drag. A failed thumbnail preparation before mouse-down has no drag to verify. For windows, the coordinator reuses the executor’s verified result and still reads a fresh inventory at the end of the restoration.
 
+When a saved position is empty or its original cannot yet return, recovery defers later reorders within that display. It can still return identified desktops across displays before creating replacements. Reordering past the gap can otherwise make two desktops compete for the same position. If the same desktop layout recurs during one restoration, MacTop ends the session before the next gesture and requires a manual retry.
+
+With automatic restoration enabled, an inventory mismatch can schedule one fresh check without a display notification. If the readings still disagree, MacTop leaves the layout pending. A new display event or manual request can start a fresh check.
+
 The external monitor's three numbered desktops allow us to start by moving ordinary windows to existing destinations. The built-in display still needs to be inventoried. Only if it contains a full-screen app or Split View pair that forms part of the requested layout will restoration of its mode and position be tested. That result would inform agreement on an extension before implementation.
 
 ## Acceptance criteria

@@ -51,7 +51,7 @@ brew upgrade --cask mactop-desk
 
 ### Manual download
 
-**[Download MacTop 0.1.15 Beta 1](https://github.com/CarlosCaceres86/MacTop/releases/download/v0.1.15-beta.1/MacTop-0.1.15-universal.zip)** for Apple silicon and Intel Macs. Unzip the download and move `MacTop.app` to **Applications**.
+**[Download MacTop 0.1.16 Beta 1](https://github.com/CarlosCaceres86/MacTop/releases/download/v0.1.16-beta.1/MacTop-0.1.16-universal.zip)** for Apple silicon and Intel Macs. Unzip the download and move `MacTop.app` to **Applications**.
 
 After installing, open MacTop from **Applications**. MacTop appears in the menu bar. Grant **Accessibility** permission when prompted so it can move windows and use Mission Control.
 

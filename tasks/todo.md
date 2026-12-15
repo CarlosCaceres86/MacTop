@@ -37,6 +37,12 @@ Run the following command against the final archive, using its release tag. The 
 ./scripts/generate-appcast.sh dist/MacTop-0.1.15-universal.zip v0.1.15-beta.1
 ```
 
+### 0.1.16 Beta 1 (17)
+
+The [universal ZIP](https://github.com/CarlosCaceres86/MacTop/releases/download/v0.1.16-beta.1/MacTop-0.1.16-universal.zip) is Developer ID signed and notarized. SHA-256 `2909fcb8f8965c6558c8e2167a957864297445e63dfe2e5dd0054d1c09e4c87a`.
+
+All 250 tests passed on the Mac Studio. Restoring a profile with a missing desktop converged and a second restore made no moves. A persistent inventory mismatch stopped after one automatic recheck and recovered after a new screen event. In a separate check with the old planner, the coordinator stopped the repeated layout after two moves, finished the session, and allowed a manual retry. A seeded simulation covered 3,000 ordinary desktop layouts across one to four displays without repeated layouts or lost desktops. The MSI and Lenovo reconnection checks are pending.
+
 ### 0.1.15 Beta 1 (16)
 
 The [universal ZIP](https://github.com/CarlosCaceres86/MacTop/releases/download/v0.1.15-beta.1/MacTop-0.1.15-universal.zip) is signed with Developer ID and notarized. The app, helper and Sparkle framework include arm64 and x86_64. SHA-256 `dd433e5f42844c328fe47cede21d22173484f805f878874398a4b8c3e7b9b818`.

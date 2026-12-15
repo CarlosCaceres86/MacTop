@@ -15,7 +15,7 @@ final class LayoutCoordinator {
 
     private enum Request {
         case inspect, save(external: Bool, expectedTopology: ProfileTopology?)
-        case restore(automatic: Bool, screenChange: Bool = false, retry: Retry? = nil)
+        case restore(automatic: Bool, screenChange: Bool = false, retry: Retry? = nil, canRecheckConfiguration: Bool = true)
     }
 
     struct DesktopRecoverySession {
@@ -226,7 +226,7 @@ final class LayoutCoordinator {
                     self.pendingRestore = !captured.isComplete
                     let name = self.detectedProfileName ?? "MacBook"
                     self.publish(String(localized: "Layout saved · \(name) · \(captured.pending.count) pending"))
-                case .restore(let automatic, let screenChange, let retry):
+                case .restore(let automatic, let screenChange, let retry, _):
                     try await self.restore(automatic: automatic, screenChange: screenChange, retry: retry)
                 }
             } catch is CancellationError {
@@ -243,9 +243,12 @@ final class LayoutCoordinator {
                     self.lastRestorationResult = (summary, [], true, self.detectedTopology)
                 }
                 self.publish(summary)
+                // Persistent disagreement between the display and window inventories must not schedule itself again.
+                if case .restore(_, _, _, false) = request { return }
                 if let failure = error as? CoordinatorError, case .configurationChanged = failure,
+                   !Task.isCancelled, self.requested == nil,
                    self.automaticEnabled, !self.stopped, !self.sleeping, !self.locked {
-                    self.requested = .restore(automatic: true, screenChange: true)
+                    self.requested = .restore(automatic: true, screenChange: true, canRecheckConfiguration: false)
                 }
             }
         }
@@ -369,7 +372,7 @@ final class LayoutCoordinator {
             if automatic {
                 pendingRestore = true
                 publish(String(localized: "Manual retry required · Restore Now"), details: [
-                    String(localized: "MacTop could not verify the previous desktop operation. Check the layout before retrying.")
+                    String(localized: "MacTop stopped the previous desktop recovery. Check the layout before retrying.")
                 ])
                 return
             }
@@ -500,12 +503,18 @@ final class LayoutCoordinator {
         var notes: [String] = []
         var session: DesktopRecoverySession?
         var gestureStarted = false
+        var visitedLayouts: [DesktopSnapshot] = []
         let allowExtraOpeningWait = reconnectDisplays != nil && profile.topology.hasExternalDisplays
         let slots = profile.displays.reduce(0) { $0 + $1.spaces.count }
         do {
             // Allow a return, fallback creation and reorder per slot, plus a retained auxiliary per display.
             for _ in 0...(slots * 3 + profile.displays.count) {
                 try Task.checkCancellation()
+                if visitedLayouts.contains(where: current.hasSameDisplayStructure(as:)) {
+                    blockedDesktopProfiles[profile.topology] = profile.capturedAt
+                    throw CoordinatorError.message(String(localized: "Desktop recovery repeated the same layout. MacTop stopped before moving another desktop."))
+                }
+                visitedLayouts.append(current)
                 let step = try OrdinaryDesktopReturn.nextStep(profile: profile, snapshot: current, registries: registries, sessionID: desktopSessionID)
                 if automatic, session == nil, step != .ready, try await waitForPointer() {
                     let refreshed = try await dependencies.displaySnapshot()
@@ -599,7 +608,8 @@ final class LayoutCoordinator {
             let returnedSummary = returned == 1
                 ? String(localized: "\(returned) desktop returned") : String(localized: "\(returned) desktops returned")
             let summary = String(localized: "\(returnedSummary) · \(created) created · \(failure.localizedDescription)")
-            let retry = gestureStarted ? " " + String(localized: "Use Restore Now to retry manually.") : ""
+            let retry = blockedDesktopProfiles[profile.topology] == profile.capturedAt
+                ? " " + String(localized: "Use Restore Now to retry manually.") : ""
             throw CoordinatorError.message(summary + retry)
         }
     }

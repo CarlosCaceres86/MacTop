@@ -60,6 +60,7 @@
 "Automatic restoration turned off" = "Restauración automática desactivada";
 "Connect the external monitor before saving that profile." = "Conecta el monitor externo antes de guardar ese perfil.";
 "Could not verify the desktop order. Use Restore Now to retry." = "Usa Restaurar ahora para reintentar. No se ha podido verificar el orden de los escritorios.";
+"Desktop recovery repeated the same layout. MacTop stopped before moving another desktop." = "La recuperación volvió a la misma distribución. MacTop se detuvo antes de mover otro escritorio.";
 "Could not verify the desktop return. MacTop stopped before creating duplicates or moving its windows separately." = "No se ha podido verificar que el escritorio haya vuelto. MacTop se ha detenido para evitar duplicados o movimientos de ventanas por separado.";
 "Creating a desktop on %@…" = "Creando un escritorio en %@…";
 "Desktop creation is unavailable." = "No se pueden crear escritorios.";
@@ -69,7 +70,7 @@
 "Kept %lld extra desktop." = "Se ha conservado %lld escritorio adicional.";
 "Kept %lld extra desktops." = "Se han conservado %lld escritorios adicionales.";
 "Layout saved · %@ · %lld pending" = "Distribución guardada · %@ · %lld pendientes";
-"MacTop could not verify the previous desktop operation. Check the layout before retrying." = "Comprueba la distribución antes de reintentar. MacTop no pudo verificar la operación anterior.";
+"MacTop stopped the previous desktop recovery. Check the layout before retrying." = "MacTop detuvo la recuperación anterior. Comprueba la distribución antes de reintentar.";
 "Manual retry required · Restore Now" = "Usa Restaurar ahora para reintentar";
 "Monitor %@" = "Monitor %@";
 "No layout is saved for this display setup" = "No hay una distribución guardada para estas pantallas";

@@ -1499,6 +1499,33 @@ final class LayoutCoordinatorTests: XCTestCase {
         XCTAssertTrue(rig.additions.isEmpty)
     }
 
+    func testManualRestoreFillsMissingLaptopDesktopAndIsIdempotent() async throws {
+        let rig = Rig()
+        let saved = Rig.originalDesktops()
+        rig.saved = [try LayoutProfile.capture(snapshot: saved)]
+        let laptop = saved.displays[0]
+        let monitor = saved.displays[1]
+        rig.current = .init(displays: [
+            .init(id: laptop.id, isBuiltIn: true, frame: laptop.frame, spaces: Array(laptop.spaces.dropFirst())),
+            .init(id: monitor.id, isBuiltIn: false, frame: monitor.frame,
+                  spaces: monitor.spaces + [.init(id: 100, kind: .ordinary)])
+        ], windows: saved.windows)
+        let coordinator = rig.coordinator()
+
+        coordinator.restoreNow()
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(rig.operations, ["add", "place:101"])
+        XCTAssertEqual(rig.current.displays[0].spaces.map(\.id), [101, 2, 3])
+        XCTAssertEqual(rig.current.displays[1].spaces.map(\.id), [10, 11, 12, 100])
+        XCTAssertTrue(coordinator.status.hasPrefix("Restored"))
+
+        coordinator.restoreNow()
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(rig.operations, ["add", "place:101"])
+        XCTAssertEqual(rig.sessionCount, 1)
+        XCTAssertEqual(rig.finishCount, 1)
+    }
+
     func testExplicitSaveCanReturnLiveSpaceIDsWithoutUUIDOnlyWithinSameCoordinatorSession() async throws {
         let rig = Rig()
         rig.current = Rig.originalDesktops(stableUUIDs: false)
@@ -1907,6 +1934,28 @@ final class LayoutCoordinatorTests: XCTestCase {
         await coordinator.waitUntilIdle()
         XCTAssertEqual(rig.moves.count, 1)
         XCTAssertEqual(rig.loads, 2)
+        XCTAssertTrue(coordinator.status.hasPrefix("Restored"))
+    }
+
+    func testPersistentInventoryMismatchRetriesOnlyOnceUntilNextScreenEvent() async throws {
+        let rig = Rig()
+        let connected = Rig.snapshot(external: true)
+        rig.saved = [try LayoutProfile.capture(snapshot: connected)]
+        rig.current = connected
+        rig.fullReadings = Array(repeating: Rig.snapshot(), count: 3)
+        let coordinator = rig.coordinator(automatic: true)
+
+        coordinator.start()
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(rig.loads, 2)
+        XCTAssertEqual(rig.fullReadCount, 2)
+        XCTAssertTrue(rig.moves.isEmpty)
+        XCTAssertTrue(coordinator.status.hasPrefix("Pending"))
+
+        rig.fullReadings.removeAll()
+        coordinator.receive(.screensChanged)
+        await coordinator.waitUntilIdle()
+        XCTAssertEqual(rig.loads, 3)
         XCTAssertTrue(coordinator.status.hasPrefix("Restored"))
     }
 

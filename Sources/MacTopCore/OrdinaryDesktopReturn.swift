@@ -187,12 +187,19 @@ public enum OrdinaryDesktopReturn {
             let orderedAfterReturns = remainingOnTarget.count >= destination.saved.spaces.count &&
                 zip(resolved[index], remainingOnTarget).allSatisfy { location, space in location?.space.id == space.id }
             var available = target.spaces.filter { !reserved.contains($0.id) }.makeIterator()
+            var hasUnfilledSlot = false
             for slot in destination.saved.spaces.indices {
                 let location: Located?
                 if let known = resolved[index][slot] { location = known }
                 else { location = available.next().map { Located(display: target, space: $0) } }
-                guard let location else { missing.append((target, slot)); continue }
+                guard let location else {
+                    missing.append((target, slot))
+                    hasUnfilledSlot = true
+                    continue
+                }
                 let source = location.display
+                // Later local moves can compete for the same position while an earlier slot stays empty.
+                if source.id == target.id && hasUnfilledSlot { continue }
                 let insertionCount = target.spaces.count - (source.id == target.id ? 1 : 0)
                 let targetIndex = min(slot, insertionCount)
                 if source.id == target.id, target.spaces.firstIndex(where: { $0.id == location.space.id }) == targetIndex { continue }
@@ -208,6 +215,7 @@ public enum OrdinaryDesktopReturn {
                     return .move(step)
                 }
                 blocked.append(step)
+                hasUnfilledSlot = true
             }
         }
         if let deferredReorder { return .move(deferredReorder) }

@@ -59,6 +59,48 @@ final class OrdinaryDesktopMultiDisplayTests: XCTestCase {
         ), .ready)
     }
 
+    func testFillsMissingLaptopSlotBeforeReorderingLaterDesktops() throws {
+        let desktops = (1...9).map { space(UInt64($0), UUID()) }
+        let laptop = Array(desktops.prefix(5))
+        let monitor = Array(desktops[5...8])
+        let profile = try LayoutProfile.capture(snapshot: snapshot([laptop, Array(monitor.prefix(3))]))
+        var registries = try registries(profile)
+        let current = snapshot([[laptop[0], laptop[1], laptop[3], laptop[4]], monitor])
+
+        guard case let .create(displayID, slot, _) = try OrdinaryDesktopReturn.nextStep(
+            profile: profile, snapshot: current, registries: registries, sessionID: session
+        ) else { return XCTFail("Fill the missing slot before reordering desktops behind it") }
+        XCTAssertEqual(displayID, "builtin")
+        XCTAssertEqual(slot, 2)
+        let created = try add(100, on: displayID, to: current)
+        let laptopRegistry = try XCTUnwrap(registries.firstIndex { $0.role == .builtIn })
+        try registries[laptopRegistry].recordCreated(before: current, after: created, slot: try XCTUnwrap(slot), sessionID: session)
+
+        guard case let .move(step) = try OrdinaryDesktopReturn.nextStep(
+            profile: profile, snapshot: created, registries: registries, sessionID: session
+        ) else { return XCTFail("Move the replacement into the gap") }
+        XCTAssertEqual(step.spaceID, 100)
+        let restored = try apply(step, to: created)
+        XCTAssertEqual(restored.displays[0].spaces.map(\.id), [1, 2, 100, 4, 5])
+        XCTAssertEqual(restored.displays[1].spaces, monitor)
+        XCTAssertEqual(try OrdinaryDesktopReturn.nextStep(
+            profile: profile, snapshot: restored, registries: registries, sessionID: session
+        ), .ready)
+    }
+
+    func testMakesRoomForBlockedOriginalBeforeReorderingLaterFallbacks() throws {
+        let captured = snapshot([[space(1, a), space(2, b), space(3, c)], [space(4, d)]])
+        let profile = try LayoutProfile.capture(snapshot: captured)
+        let registries = try registries(profile)
+        let current = snapshot([[space(10), space(11), space(2, b)], [space(1, a)]])
+
+        guard case let .create(displayID, slot, _) = try OrdinaryDesktopReturn.nextStep(
+            profile: profile, snapshot: current, registries: registries, sessionID: session
+        ) else { return XCTFail("Release the original on the other display before reordering around the gap") }
+        XCTAssertEqual(displayID, "monitor1")
+        XCTAssertEqual(slot, 0)
+    }
+
     func testOrdersAnExternalDesktopBeforeReturningTheNextOne() throws {
         let captured = snapshot([[space(1, a)], [space(10, b), space(11, c), space(12, d)]])
         let profile = try LayoutProfile.capture(snapshot: captured)
